@@ -221,6 +221,7 @@ def build_agentic_config(request: QueryRequest, *, top_k: int | None = None) -> 
         "num_concurrent": int(request.agentic.num_concurrent),
         "temperature": request.agentic.temperature,
         "llm_client": request.agentic.llm_client,
+        "pplx_decision_url": request.agentic.pplx_decision_url,
     }
     if request.agentic.llm_backend:
         cfg_kwargs["llm_backend"] = request.agentic.llm_backend

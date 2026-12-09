@@ -28,6 +28,7 @@ from .loop import (
     _RunState,
     build_auto_continue_msg,
 )
+from .pplx import PplxEarlyRanking
 from .prompts import render_system_prompt
 from .results import AgentRunResult
 from .tools import (
@@ -67,6 +68,7 @@ class AgentConfig(BaseAgentLoopConfig):
     end_tool_with_msg: bool = True
     user_msg_type: Literal["simple", "with_results"] = "with_results"
     ensure_new_docs: bool = True
+    pplx_decision_url: str | None = None
 
 
 class Agent(_BaseAgentLoop):
@@ -124,6 +126,11 @@ class Agent(_BaseAgentLoop):
                 end_tool = LogAnswer(include_msg=config.end_tool_with_msg)
         self._retrieve_tool = retrieve_tool
         self._end_tool = end_tool
+        self._pplx_policy: PplxEarlyRanking | None = None
+        if config.pplx_decision_url is not None:
+            if not is_select or not isinstance(end_tool, FinalResults) or not target_top_k:
+                raise ValueError("PPLX early ranking requires select mode with a final_results tool and a top-k target")
+            self._pplx_policy = PplxEarlyRanking(config.pplx_decision_url, end_tool, int(target_top_k))
 
         tools: Dict[str, BaseTool] = {}
         # Primary retrieve tool first (it also powers the with_results
@@ -248,6 +255,16 @@ class Agent(_BaseAgentLoop):
     # ------------------------------------------------------------------
     # Retrieval-specific pieces on top of the shared loop.
     # ------------------------------------------------------------------
+
+    async def _try_early_finish(self, state: _RunState) -> bool:
+        if self._pplx_policy is None:
+            return False
+        result = await self._pplx_policy.try_rank(state, self.llm)
+        if result is None:
+            return False
+        state.message_history.append(self._pplx_policy.directive)
+        await self._record_completion(state, result)
+        return await self._process_tool_calls(state)
 
     async def _append_user_message(self, state: _RunState, task_instruction: Optional[str]) -> None:
         instruction = (task_instruction or "").strip()

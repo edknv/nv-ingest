@@ -75,6 +75,7 @@ class QueryAgenticOptions:
     # Accepted for service-layer compatibility only. The agent derives its own
     # per-hop retrieval depth from ``top_k``, so this value is never read.
     backend_top_k: int | None = None
+    pplx_decision_url: str | None = None
 
 
 @dataclass(frozen=True)

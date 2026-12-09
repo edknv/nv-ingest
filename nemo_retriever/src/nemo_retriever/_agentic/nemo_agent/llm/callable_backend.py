@@ -118,6 +118,7 @@ class CallableLLMConfig(BaseLLMConfig):
     #: ``RateLimitError``; kept explicit so a future callable that reports rate
     #: limits WITHOUT retrying can opt back in by overriding it.
     rate_limit_max_retries: int = 0
+    preserve_reasoning_content: bool = False
 
 
 class CallableLLMBackend(BaseLLMBackend):
@@ -245,6 +246,9 @@ class CallableLLMBackend(BaseLLMBackend):
         # Spec says `content` is a string, but some OpenAI-compatible endpoints
         # return a block list; coerce so one exotic response cannot fail a run.
         message: Dict[str, Any] = {"role": "assistant", "content": extract_text_content(raw_message.get("content"))}
+        reasoning_content = raw_message.get("reasoning_content")
+        if self.config.preserve_reasoning_content and isinstance(reasoning_content, str):
+            message["reasoning_content"] = reasoning_content
         tool_calls = raw_message.get("tool_calls")
         if tool_calls:
             # Already OpenAI-shaped with ``arguments`` as a JSON string — pass through verbatim.

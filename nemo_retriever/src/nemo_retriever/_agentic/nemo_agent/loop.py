@@ -179,9 +179,8 @@ class _BaseAgentLoop:
     """The loop engine. Subclasses assemble runs; this class executes them.
 
     Mirrors the ``BaseLLMBackend`` template pattern: the run/step/dispatch
-    methods here are the templates — subclasses must not override them, with
-    the single documented exception of :meth:`_dispatch_tool_call` (extend by
-    intercepting a tool kind, then defer to ``super()``).
+    methods here are the templates. Subclasses can implement
+    :meth:`_try_early_finish` and extend :meth:`_dispatch_tool_call`.
     """
 
     def __init__(self, config: BaseAgentLoopConfig, llm: BaseLLMBackend) -> None:
@@ -232,6 +231,8 @@ class _BaseAgentLoop:
                     AgentError(category=ERROR_MAX_STEPS, message="Agent reached maximum allowed iterations"),
                 )
                 return
+            if await self._try_early_finish(state):
+                return
             await self._step(state)
             if state.error is not None:
                 return
@@ -245,12 +246,19 @@ class _BaseAgentLoop:
             if ended:
                 return
 
+    async def _try_early_finish(self, state: _RunState) -> bool:
+        """Return true if a subclass ended this run before the next native turn."""
+        return False
+
     async def _step(self, state: _RunState) -> None:
         """One LLM call: append the assistant message or record a terminal error."""
         await state.pacer.await_propagation()
         with bind_stage(state.stage):
             result = await self.llm.acompletion(messages=state.message_history, tools=state.tool_specs)
         state.pacer.mark()
+        await self._record_completion(state, result)
+
+    async def _record_completion(self, state: _RunState, result: CompletionResult) -> None:
         step_idx = state.steps
         state.steps += 1
         state.extra_response_infos.append(result.extra_response_info)

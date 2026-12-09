@@ -222,10 +222,16 @@ class AgenticRetrievalConfig:
     top_k: int = AGENTIC_TARGET_TOP_K
     # Wider pre-filter and pre-rerank candidate pool for each retrieval hop.
     candidate_k: Optional[int] = None
+    # Base URL for optional PPLX early ranking in select mode.
+    pplx_decision_url: str | None = None
 
     def __post_init__(self) -> None:
         invoke_url = _none_if_empty(self.invoke_url)
         object.__setattr__(self, "invoke_url", invoke_url)
+        if self.pplx_decision_url is not None:
+            from nemo_retriever._agentic.nemo_agent.pplx import normalize_decision_url
+
+            object.__setattr__(self, "pplx_decision_url", normalize_decision_url(self.pplx_decision_url))
 
         explicit_llm_backend = str(self.llm_backend or "").strip().lower()
         if explicit_llm_backend and explicit_llm_backend not in AGENTIC_LLM_BACKENDS:
@@ -481,6 +487,7 @@ class AgenticRetriever:
             backend=self._cfg.llm_client,
             max_tokens=self._cfg.max_tokens,
             chat_completion_fn=chat_completion_fn,
+            pplx_decision_url=self._cfg.pplx_decision_url,
         )
 
     def unload(self) -> None:
@@ -557,6 +564,8 @@ class AgenticRetriever:
             duplicates.
         """
 
+        if self._cfg.pplx_decision_url is not None:
+            raise ValueError("PPLX early ranking is available via retrieve(), which returns ranked documents.")
         if len(query_ids) != len(query_texts):
             raise ValueError("query_ids and query_texts must have the same length.")
         caller_query_ids = [str(query_id) for query_id in query_ids]

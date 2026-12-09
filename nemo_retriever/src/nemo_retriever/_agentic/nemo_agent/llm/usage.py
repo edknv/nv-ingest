@@ -67,6 +67,9 @@ bind it as an actual query id.
 UNSET_STAGE = "<unset_stage>"
 """Usage bucket for calls made with no bound stage. Reserved, like UNSET_QUERY."""
 
+PPLX_EVIDENCE_STAGE = "pplx_evidence_check"
+"""Decision service usage, tracked separately from agent LLM token totals."""
+
 _MISSING = object()
 """Sentinel distinguishing 'key not yet seen' from 'key seen as None'."""
 
@@ -256,6 +259,8 @@ def normalize_usage_breakdown(usage_by_stage: Optional[Mapping[str, Any]]) -> Di
     provider-reported cache reads; cache creation remains available only in the
     stage breakdown because it has different pricing semantics. ``total_tokens``
     is only filled by exact addition when both component totals are present.
+    PPLX decision-service usage remains in ``stages`` and is excluded from the
+    agent LLM totals.
     """
     if not usage_by_stage:
         return {}
@@ -280,7 +285,9 @@ def normalize_usage_breakdown(usage_by_stage: Optional[Mapping[str, Any]]) -> Di
     cache_by_stage: list[int | None] = []
     output_by_stage: list[int | None] = []
     total_by_stage: list[int | None] = []
-    for usage in usage_by_stage.values():
+    for stage, usage in usage_by_stage.items():
+        if stage == PPLX_EVIDENCE_STAGE:
+            continue
         if not isinstance(usage, Mapping) or not usage:
             continue
         stage_input = _token_count(

@@ -154,6 +154,8 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
     chat_completion_fn : callable, optional
         OpenAI-compatible completion callable (e.g. the local in-process vLLM
         adapter). When set, forwarded to the ``"callable"`` LLM backend.
+    pplx_decision_url : str, optional
+        Base URL for the PPLX Decider v1.2 SystemOne service in select mode.
 
     Notes
     -----
@@ -188,6 +190,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         temperature: Optional[float] = None,
         backend: str = "callable",
         chat_completion_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        pplx_decision_url: str | None = None,
     ) -> None:
         super().__init__()
         self._invoke_url = invoke_url or self._NVIDIA_BUILD_ENDPOINT
@@ -198,7 +201,10 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         self._target_top_k = target_top_k
         if mode not in ("select", "answer"):
             raise ValueError(f"mode must be 'select' or 'answer', got {mode!r}.")
+        if pplx_decision_url is not None and mode != "select":
+            raise ValueError("PPLX early ranking requires select mode.")
         self._mode = mode
+        self._pplx_decision_url = pplx_decision_url
         self._max_steps = max_steps
         self._num_concurrent = num_concurrent
         self._api_key = api_key
@@ -228,6 +234,8 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
             temperature=self._temperature,
             parallel_tool_calls=self._parallel_tool_calls,
             max_completion_tokens=self._max_tokens,
+            **({"preserve_reasoning_content": True}
+               if self._backend == "callable" and self._pplx_decision_url is not None else {}),
         )
         completion_fn = self._chat_completion_fn
         if self._backend == "callable" and completion_fn is None:
@@ -283,6 +291,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
                     end_tool_with_msg=False,
                     max_steps=int(self._max_steps),
                     on_error="never_raise",
+                    pplx_decision_url=self._pplx_decision_url,
                 ),
                 llm=self._build_llm(),
                 retrieve_tool=retrieve_tool,

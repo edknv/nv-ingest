@@ -206,8 +206,12 @@ def _local_command(
     agentic_temperature: opts.AgenticTemperatureOption = None,
     agentic_local_tensor_parallel_size: opts.AgenticLocalTensorParallelSizeOption = 1,
     agentic_llm_client: opts.AgenticLlmClientOption = None,
+    agentic_pplx_decision_url: opts.AgenticPplxDecisionUrlOption = None,
 ) -> None:
     _validate_output_options(output_format, max_text_chars)
+    if agentic_pplx_decision_url is not None and (not agentic or agentic_mode != "select"):
+        typer.echo("Error: --agentic-pplx-decision-url requires --agentic with --agentic-mode select.", err=True)
+        raise typer.Exit(1)
     if include_usage and not agentic:
         typer.echo("Error: --include-usage requires --agentic.", err=True)
         raise typer.Exit(1)
@@ -300,6 +304,7 @@ def _local_command(
                     temperature=agentic_temperature,
                     local_tensor_parallel_size=agentic_local_tensor_parallel_size,
                     llm_client=agentic_llm_client,
+                    pplx_decision_url=agentic_pplx_decision_url,
                 ),
             )
             with quiet_capture():

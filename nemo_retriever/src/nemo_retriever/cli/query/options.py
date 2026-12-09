@@ -199,6 +199,13 @@ AgenticInvokeUrlOption = Annotated[
         help="OpenAI-compatible chat-completions endpoint for the agent LLM (agentic mode).",
     ),
 ]
+AgenticPplxDecisionUrlOption = Annotated[
+    str | None,
+    typer.Option(
+        "--agentic-pplx-decision-url",
+        help="PPLX Decider v1.2 SystemOne base URL for early ranking with --agentic-mode select.",
+    ),
+]
 AgenticReasoningEffortOption = Annotated[
     str | None,
     typer.Option(

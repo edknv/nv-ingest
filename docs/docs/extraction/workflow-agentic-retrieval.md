@@ -80,9 +80,48 @@ The following options apply only with `--agentic`. For the full flag list, refer
 | `--agentic-local-tensor-parallel-size` | `1` | vLLM `tensor_parallel_size` for the in-process agent LLM. Set to `2` for local `super-49b`. Ignored when `--agentic-invoke-url` is set. |
 | `--agentic-react-max-steps` | `50` | Maximum ReAct loop iterations. |
 | `--agentic-reasoning-effort` | `high` | Forwarded on OpenAI-compatible agent LLM calls. Ignored by the local adapter. |
+| `--agentic-pplx-decision-url` | unset | Base URL for a PPLX Decider v1.2 SystemOne service. Enables PPLX checks in `select` mode. |
 | `--include-usage` | off | In select mode, print an object with `hits` and provider-reported LLM `usage`. In answer mode, add `usage` to the answer response object. |
 
 Embedding credentials use `NVIDIA_API_KEY` or `NGC_API_KEY` when you call a remote embedding endpoint. The CLI also reuses `--embed-invoke-url`, `--top-k`, `--lancedb-uri`, and `--table-name` from standard retrieval.
+
+### PPLX checks during document ranking { #pplx-checks-during-document-ranking }
+
+To let PPLX decide when the agent has enough evidence to rank documents, start a
+PPLX Decider v1.2 SystemOne service. Pass its HTTP or HTTPS base URL as
+`--agentic-pplx-decision-url`. Use `--agentic` with `--agentic-mode select`.
+
+This example uses an existing remote agent model. Set `AGENT_LLM_MODEL` to the
+model ID and `AGENT_LLM_INVOKE_URL` to its chat-completions endpoint.
+
+```bash
+retriever query "find documents about parser behavior" \
+  --agentic \
+  --agentic-mode select \
+  --agentic-llm-model "$AGENT_LLM_MODEL" \
+  --agentic-invoke-url "$AGENT_LLM_INVOKE_URL" \
+  --agentic-reasoning-effort medium \
+  --agentic-temperature 0.0 \
+  --agentic-pplx-decision-url http://localhost:8000 \
+  --include-usage
+```
+
+The policy can check once between 6 and 31 completed ReAct turns. It checks
+when each of the last three turns reports at least 1.25 times the median token
+count of the first three turns, counting uncached input and output tokens. The
+policy also requires at most 20% new document hits across the last three searches.
+It has a second opportunity to check if ReAct is still searching after 32 turns.
+Each check sends PPLX the question and a compact view of the retrieved evidence.
+
+After a valid PPLX decline, the configured agent model reviews the same
+evidence. Either checker can approve an attempt to rank the retrieved documents
+from compact evidence. The native `final_results` tool validates the ranking.
+ReAct continues if a check or ranking attempt fails or both checkers decline.
+
+With `--include-usage`, the usage breakdown distinguishes local PPLX checks
+from rechecks and finalization by the agent model. In Python, set
+`pplx_decision_url` on the `AgenticRetrievalConfig` you pass to `AgenticRetriever`, then use
+`retrieve_with_usage()` to get token counts with the ranking.
 
 ## Self-hosted Helm Nemotron 3.5 Lightning { #self-hosted-helm-lightning }
 
