@@ -46,6 +46,8 @@ def _run(
     invalid_ranking=False,
     native_finish=35,
     enable_pplx=True,
+    fallback_turn=None,
+    cost_increase_after=3,
 ):
     calls, decision_turns, evidence = [], [], {}
     native_count = 0
@@ -78,7 +80,7 @@ def _run(
         else:
             assert stage == "main_agent"
             native_count += 1
-            usage["prompt_tokens"] = 200 if native_count > 3 else 100
+            usage["prompt_tokens"] = 200 if native_count > cost_increase_after else 100
             if native_count < native_finish:
                 return _completion(None, tool=("retrieve", {"query": f"clue {native_count}"}), usage=usage)
             ids = IDS
@@ -90,6 +92,7 @@ def _run(
         retriever_fn=lambda *_: [{"doc_id": doc, "score": 1.0, "text": f"Evidence for {doc}"} for doc in IDS],
         max_steps=36,
         pplx_decision_url=DECIDER if enable_pplx else None,
+        pplx_fallback_turn=fallback_turn,
         chat_completion_fn=complete,
     )
     result = operator._ensure_agent().run_sync("Question", query_id="q")
@@ -143,6 +146,26 @@ def test_missing_cache_telemetry_keeps_fixed_check(monkeypatch):
     result, _, turns, _, _ = _run(monkeypatch, local_score=0.9, early_usage=False)
     assert result.final_doc_ids == IDS[::-1]
     assert turns == [32]
+
+
+@pytest.mark.parametrize("fallback_turn", [8, 16, 24, 32])
+def test_configured_fallback_uses_completed_hosted_turns(monkeypatch, fallback_turn):
+    result, _, turns, _, _ = _run(monkeypatch, local_score=0.9, early_usage=False, fallback_turn=fallback_turn)
+    assert result.final_doc_ids == IDS[::-1]
+    assert turns == [fallback_turn]
+
+
+def test_earlier_fallback_preserves_later_adaptive_check(monkeypatch):
+    result, _, turns, _, _ = _run(
+        monkeypatch, local_score=0.0, recheck_score=0.0, fallback_turn=8, cost_increase_after=9
+    )
+    assert result.succeeded
+    assert turns == [8, 12]
+
+
+def test_fallback_and_adaptive_cannot_check_on_same_turn(monkeypatch):
+    _, _, turns, _, _ = _run(monkeypatch, local_score=0.0, recheck_score=0.0, fallback_turn=8, cost_increase_after=5)
+    assert turns == [8, 9]
 
 
 def test_opt_in_and_workflow_config(monkeypatch):

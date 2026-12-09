@@ -81,6 +81,7 @@ The following options apply only with `--agentic`. For the full flag list, refer
 | `--agentic-react-max-steps` | `50` | Maximum ReAct loop iterations. |
 | `--agentic-reasoning-effort` | `high` | Forwarded on OpenAI-compatible agent LLM calls. Ignored by the local adapter. |
 | `--agentic-pplx-decision-url` | unset | Base URL for a PPLX Decider v1.2 SystemOne service. Enables PPLX checks in `select` mode. |
+| `--agentic-pplx-fallback-turn` | `32` | Number of completed ReAct turns before the fixed check when PPLX is enabled. |
 | `--include-usage` | off | In select mode, print an object with `hits` and provider-reported LLM `usage`. In answer mode, add `usage` to the answer response object. |
 
 Embedding credentials use `NVIDIA_API_KEY` or `NGC_API_KEY` when you call a remote embedding endpoint. The CLI also reuses `--embed-invoke-url`, `--top-k`, `--lancedb-uri`, and `--table-name` from standard retrieval.
@@ -106,12 +107,18 @@ retriever query "find documents about parser behavior" \
   --include-usage
 ```
 
-The policy can check once between 6 and 31 completed ReAct turns. It checks
-when each of the last three turns reports at least 1.25 times the median token
-count of the first three turns, counting uncached input and output tokens. The
-policy also requires at most 20% new document hits across the last three searches.
-It has a second opportunity to check if ReAct is still searching after 32 turns.
-Each check sends PPLX the question and a compact view of the retrieved evidence.
+The policy can run one adaptive check between 6 and 31 completed ReAct turns.
+It checks when each of the last three turns reports at least 1.25 times the
+median token count of the first three turns, counting uncached input and output
+tokens. The policy also requires at most 20% new document hits across the last
+three searches.
+
+If ReAct is still searching, the policy can also run a fixed check after 32
+completed turns by default. Set `--agentic-pplx-fallback-turn` to change that
+turn. An earlier fixed check can decline and leave the adaptive check available.
+If both checks are due on the same turn, the fixed check runs and the adaptive
+check stays available on a later eligible turn. Each check sends PPLX the
+question and a compact view of the retrieved evidence.
 
 After a valid PPLX decline, the configured agent model reviews the same
 evidence. Either checker can approve an attempt to rank the retrieved documents
@@ -120,7 +127,8 @@ ReAct continues if a check or ranking attempt fails or both checkers decline.
 
 With `--include-usage`, the usage breakdown distinguishes local PPLX checks
 from rechecks and finalization by the agent model. In Python, set
-`pplx_decision_url` on the `AgenticRetrievalConfig` you pass to `AgenticRetriever`, then use
+`pplx_decision_url` on the `AgenticRetrievalConfig` you pass to `AgenticRetriever`.
+Set `pplx_fallback_turn` on the same config to change the fixed check's turn. Use
 `retrieve_with_usage()` to get token counts with the ranking.
 
 ## Self-hosted Helm Nemotron 3.5 Lightning { #self-hosted-helm-lightning }

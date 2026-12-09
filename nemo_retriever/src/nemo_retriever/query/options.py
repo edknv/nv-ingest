@@ -76,6 +76,7 @@ class QueryAgenticOptions:
     # per-hop retrieval depth from ``top_k``, so this value is never read.
     backend_top_k: int | None = None
     pplx_decision_url: str | None = None
+    pplx_fallback_turn: int | None = None
 
 
 @dataclass(frozen=True)

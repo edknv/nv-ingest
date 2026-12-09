@@ -69,6 +69,7 @@ class AgentConfig(BaseAgentLoopConfig):
     user_msg_type: Literal["simple", "with_results"] = "with_results"
     ensure_new_docs: bool = True
     pplx_decision_url: str | None = None
+    pplx_fallback_turn: int | None = None
 
 
 class Agent(_BaseAgentLoop):
@@ -130,7 +131,9 @@ class Agent(_BaseAgentLoop):
         if config.pplx_decision_url is not None:
             if not is_select or not isinstance(end_tool, FinalResults) or not target_top_k:
                 raise ValueError("PPLX early ranking requires select mode with a final_results tool and a top-k target")
-            self._pplx_policy = PplxEarlyRanking(config.pplx_decision_url, end_tool, int(target_top_k))
+            self._pplx_policy = PplxEarlyRanking(
+                config.pplx_decision_url, end_tool, int(target_top_k), config.pplx_fallback_turn
+            )
 
         tools: Dict[str, BaseTool] = {}
         # Primary retrieve tool first (it also powers the with_results

@@ -25,7 +25,8 @@ if TYPE_CHECKING:
     from .loop import _RunState
 
 _PPLX_MODEL = "pplx-decider-v1.2"
-_FIXED_TURN = 32
+_DEFAULT_FALLBACK_TURN = 32
+_ADAPTIVE_STOP_TURN = 32
 _WINDOW = 3
 _THRESHOLD = 0.09443528700910912
 _REQUEST_BYTES = 7500
@@ -266,8 +267,11 @@ def _recheck_approves(result: CompletionResult | None) -> bool:
 class PplxEarlyRanking:
     """An optional select-mode policy. Check progress is stored on each run state."""
 
-    def __init__(self, url: str, end_tool: FinalResults, top_k: int) -> None:
+    def __init__(self, url: str, end_tool: FinalResults, top_k: int, fallback_turn: int | None = None) -> None:
         self.url = normalize_decision_url(url)
+        if fallback_turn is not None and (type(fallback_turn) is not int or fallback_turn < 1):
+            raise ValueError("PPLX fallback turn must be a positive integer")
+        self.fallback_turn = _DEFAULT_FALLBACK_TURN if fallback_turn is None else fallback_turn
         self.end_tool = end_tool
         self.top_k = top_k
         count = "ten" if top_k == 10 else str(top_k)
@@ -286,9 +290,10 @@ class PplxEarlyRanking:
 
     async def try_rank(self, state: _RunState, llm: BaseLLMBackend) -> CompletionResult | None:
         checkpoints = state.extra_data.setdefault("pplx_checkpoints", {})
-        if state.steps == _FIXED_TURN:
+        if state.steps == self.fallback_turn and "fixed" not in checkpoints:
             boundary = "fixed"
-        elif state.steps < _FIXED_TURN and "early" not in checkpoints and _early_signal(state):
+        elif (state.steps != self.fallback_turn and state.steps < _ADAPTIVE_STOP_TURN
+              and "early" not in checkpoints and _early_signal(state)):
             boundary = "early"
         else:
             return None

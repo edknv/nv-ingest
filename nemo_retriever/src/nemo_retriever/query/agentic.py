@@ -224,6 +224,7 @@ class AgenticRetrievalConfig:
     candidate_k: Optional[int] = None
     # Base URL for optional PPLX early ranking in select mode.
     pplx_decision_url: str | None = None
+    pplx_fallback_turn: int | None = None
 
     def __post_init__(self) -> None:
         invoke_url = _none_if_empty(self.invoke_url)
@@ -232,6 +233,11 @@ class AgenticRetrievalConfig:
             from nemo_retriever._agentic.nemo_agent.pplx import normalize_decision_url
 
             object.__setattr__(self, "pplx_decision_url", normalize_decision_url(self.pplx_decision_url))
+        if self.pplx_fallback_turn is not None:
+            if self.pplx_decision_url is None:
+                raise ValueError("pplx_fallback_turn requires pplx_decision_url")
+            if type(self.pplx_fallback_turn) is not int or not 1 <= self.pplx_fallback_turn < self.react_max_steps:
+                raise ValueError("pplx_fallback_turn must be positive and below react_max_steps")
 
         explicit_llm_backend = str(self.llm_backend or "").strip().lower()
         if explicit_llm_backend and explicit_llm_backend not in AGENTIC_LLM_BACKENDS:
@@ -488,6 +494,7 @@ class AgenticRetriever:
             max_tokens=self._cfg.max_tokens,
             chat_completion_fn=chat_completion_fn,
             pplx_decision_url=self._cfg.pplx_decision_url,
+            pplx_fallback_turn=self._cfg.pplx_fallback_turn,
         )
 
     def unload(self) -> None:

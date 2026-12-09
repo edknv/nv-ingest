@@ -191,6 +191,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         backend: str = "callable",
         chat_completion_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         pplx_decision_url: str | None = None,
+        pplx_fallback_turn: int | None = None,
     ) -> None:
         super().__init__()
         self._invoke_url = invoke_url or self._NVIDIA_BUILD_ENDPOINT
@@ -205,6 +206,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
             raise ValueError("PPLX early ranking requires select mode.")
         self._mode = mode
         self._pplx_decision_url = pplx_decision_url
+        self._pplx_fallback_turn = pplx_fallback_turn
         self._max_steps = max_steps
         self._num_concurrent = num_concurrent
         self._api_key = api_key
@@ -292,6 +294,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
                     max_steps=int(self._max_steps),
                     on_error="never_raise",
                     pplx_decision_url=self._pplx_decision_url,
+                    pplx_fallback_turn=self._pplx_fallback_turn,
                 ),
                 llm=self._build_llm(),
                 retrieve_tool=retrieve_tool,

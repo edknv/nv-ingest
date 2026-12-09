@@ -206,6 +206,14 @@ AgenticPplxDecisionUrlOption = Annotated[
         help="PPLX Decider v1.2 SystemOne base URL for early ranking with --agentic-mode select.",
     ),
 ]
+AgenticPplxFallbackTurnOption = Annotated[
+    int | None,
+    typer.Option(
+        "--agentic-pplx-fallback-turn",
+        min=1,
+        help="Completed hosted retrieval turns before the PPLX fallback check. Defaults to 32.",
+    ),
+]
 AgenticReasoningEffortOption = Annotated[
     str | None,
     typer.Option(

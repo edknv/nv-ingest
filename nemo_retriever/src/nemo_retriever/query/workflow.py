@@ -222,6 +222,7 @@ def build_agentic_config(request: QueryRequest, *, top_k: int | None = None) -> 
         "temperature": request.agentic.temperature,
         "llm_client": request.agentic.llm_client,
         "pplx_decision_url": request.agentic.pplx_decision_url,
+        "pplx_fallback_turn": request.agentic.pplx_fallback_turn,
     }
     if request.agentic.llm_backend:
         cfg_kwargs["llm_backend"] = request.agentic.llm_backend

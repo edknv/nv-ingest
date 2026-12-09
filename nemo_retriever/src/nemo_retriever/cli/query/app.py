@@ -207,10 +207,14 @@ def _local_command(
     agentic_local_tensor_parallel_size: opts.AgenticLocalTensorParallelSizeOption = 1,
     agentic_llm_client: opts.AgenticLlmClientOption = None,
     agentic_pplx_decision_url: opts.AgenticPplxDecisionUrlOption = None,
+    agentic_pplx_fallback_turn: opts.AgenticPplxFallbackTurnOption = None,
 ) -> None:
     _validate_output_options(output_format, max_text_chars)
     if agentic_pplx_decision_url is not None and (not agentic or agentic_mode != "select"):
         typer.echo("Error: --agentic-pplx-decision-url requires --agentic with --agentic-mode select.", err=True)
+        raise typer.Exit(1)
+    if agentic_pplx_fallback_turn is not None and agentic_pplx_decision_url is None:
+        typer.echo("Error: --agentic-pplx-fallback-turn requires --agentic-pplx-decision-url.", err=True)
         raise typer.Exit(1)
     if include_usage and not agentic:
         typer.echo("Error: --include-usage requires --agentic.", err=True)
@@ -305,6 +309,7 @@ def _local_command(
                     local_tensor_parallel_size=agentic_local_tensor_parallel_size,
                     llm_client=agentic_llm_client,
                     pplx_decision_url=agentic_pplx_decision_url,
+                    pplx_fallback_turn=agentic_pplx_fallback_turn,
                 ),
             )
             with quiet_capture():
