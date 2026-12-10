@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from http.client import HTTPException
 from statistics import median
+from time import perf_counter_ns
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -31,6 +32,8 @@ _WINDOW = 3
 _THRESHOLD = 0.09443528700910912
 _REQUEST_BYTES = 7500
 _RECHECK_STAGE = "ultra_adaptive_evidence_check"
+_ULTRA_ONLY_STAGE = "ultra_only_evidence_check"
+_ULTRA_ONLY_SELECTOR = "https://inference-api.nvidia.com/v1"
 _FINALIZER_STAGE = "pplx_compact_finalize"
 _RUBRIC = {
     "evidence_complete": {
@@ -210,12 +213,13 @@ def _compact_prompt(state: _RunState, candidates: set[str]) -> list[dict[str, An
     ]
 
 
-async def _hosted_attempt(llm, state, stage, messages, tools) -> CompletionResult | None:
+async def _hosted_attempt(llm, state, stage, messages, tools, **overrides) -> CompletionResult | None:
     await state.pacer.await_propagation()
     result = None
+    started = perf_counter_ns()
     with bind_stage(stage):
         try:
-            result = await llm.acompletion(messages=messages, tools=tools)
+            result = await llm.acompletion(messages=messages, tools=tools, **overrides)
         except LLMCallError:
             pass
         finally:
@@ -225,6 +229,7 @@ async def _hosted_attempt(llm, state, stage, messages, tools) -> CompletionResul
             llm._record_usage(
                 {
                     "attempts": 1,
+                    "elapsed_ns": perf_counter_ns() - started,
                     "missing_uncached_input_records": int(
                         usage_integer(usage, "prompt_tokens", "input_tokens") is None
                         or cache_read_tokens(usage) is None
@@ -269,6 +274,7 @@ class PplxEarlyRanking:
 
     def __init__(self, url: str, end_tool: FinalResults, top_k: int, fallback_turn: int | None = None) -> None:
         self.url = normalize_decision_url(url)
+        self.ultra_only = self.url == _ULTRA_ONLY_SELECTOR
         if fallback_turn is not None and (type(fallback_turn) is not int or fallback_turn < 1):
             raise ValueError("PPLX fallback turn must be a positive integer")
         self.fallback_turn = _DEFAULT_FALLBACK_TURN if fallback_turn is None else fallback_turn
@@ -302,24 +308,34 @@ class PplxEarlyRanking:
         if body is None:
             return None
         checkpoint = checkpoints[boundary] = {"turn": state.steps}
-        await state.pacer.await_propagation()
-        with bind_stage(PPLX_EVIDENCE_STAGE):
-            try:
-                score, usage = await asyncio.to_thread(_pplx_decide, self.url, body)
-            except (OSError, HTTPException, ValueError) as exc:
-                checkpoint["decision_error"] = type(exc).__name__
-                llm._record_usage({"attempts": 1, "missing_uncached_input_records": 1, "missing_output_records": 1})
-                return None
-            llm._record_usage(
-                {**usage, "attempts": 1, "missing_uncached_input_records": 0, "missing_output_records": 0}
+        if self.ultra_only:
+            reply = await _hosted_attempt(
+                llm, state, _ULTRA_ONLY_STAGE, _recheck_messages(body), [], max_retries=1, max_429_retries=1
             )
-        if score < _THRESHOLD:
-            reply = await _hosted_attempt(llm, state, _RECHECK_STAGE, _recheck_messages(body), [])
+            with bind_stage(_ULTRA_ONLY_STAGE):
+                llm._record_usage({f"{boundary}_checks": 1})
             if not _recheck_approves(reply):
                 return None
-            checkpoint["approved_by"] = "agent_llm"
+            checkpoint["approved_by"] = "ultra_only"
         else:
-            checkpoint["approved_by"] = "pplx"
+            await state.pacer.await_propagation()
+            with bind_stage(PPLX_EVIDENCE_STAGE):
+                try:
+                    score, usage = await asyncio.to_thread(_pplx_decide, self.url, body)
+                except (OSError, HTTPException, ValueError) as exc:
+                    checkpoint["decision_error"] = type(exc).__name__
+                    llm._record_usage({"attempts": 1, "missing_uncached_input_records": 1, "missing_output_records": 1})
+                    return None
+                llm._record_usage(
+                    {**usage, "attempts": 1, "missing_uncached_input_records": 0, "missing_output_records": 0}
+                )
+            if score < _THRESHOLD:
+                reply = await _hosted_attempt(llm, state, _RECHECK_STAGE, _recheck_messages(body), [])
+                if not _recheck_approves(reply):
+                    return None
+                checkpoint["approved_by"] = "agent_llm"
+            else:
+                checkpoint["approved_by"] = "pplx"
 
         messages = _compact_prompt(state, candidates) + [self.directive]
         result = await _hosted_attempt(llm, state, _FINALIZER_STAGE, messages, state.tool_specs)
@@ -340,4 +356,6 @@ class PplxEarlyRanking:
         if len(ranks) != self.top_k or len(set(ranks)) != self.top_k or not set(ranks) <= candidates:
             return None
         checkpoint["finalized"] = True
+        with bind_stage(_FINALIZER_STAGE):
+            llm._record_usage({"valid_early_exits": 1, f"{boundary}_valid_exits": 1})
         return result
