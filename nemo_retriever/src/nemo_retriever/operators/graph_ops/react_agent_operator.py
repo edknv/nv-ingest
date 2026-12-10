@@ -156,6 +156,8 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         adapter). When set, forwarded to the ``"callable"`` LLM backend.
     pplx_decision_url : str, optional
         Base URL for the PPLX Decider v1.2 SystemOne service in select mode.
+    ultra_only_evidence_check : bool
+        Use the configured Ultra callable for evidence checks in select mode.
 
     Notes
     -----
@@ -192,6 +194,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         chat_completion_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         pplx_decision_url: str | None = None,
         pplx_fallback_turn: int | None = None,
+        ultra_only_evidence_check: bool = False,
     ) -> None:
         super().__init__()
         self._invoke_url = invoke_url or self._NVIDIA_BUILD_ENDPOINT
@@ -202,11 +205,14 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         self._target_top_k = target_top_k
         if mode not in ("select", "answer"):
             raise ValueError(f"mode must be 'select' or 'answer', got {mode!r}.")
-        if pplx_decision_url is not None and mode != "select":
-            raise ValueError("PPLX early ranking requires select mode.")
+        if (pplx_decision_url is not None or ultra_only_evidence_check) and mode != "select":
+            raise ValueError("Early ranking requires select mode.")
+        if ultra_only_evidence_check and (pplx_decision_url is not None or backend != "callable"):
+            raise ValueError("Ultra-only evidence checks require the callable backend and no PPLX decision URL.")
         self._mode = mode
         self._pplx_decision_url = pplx_decision_url
         self._pplx_fallback_turn = pplx_fallback_turn
+        self._ultra_only_evidence_check = ultra_only_evidence_check
         self._max_steps = max_steps
         self._num_concurrent = num_concurrent
         self._api_key = api_key
@@ -237,7 +243,8 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
             parallel_tool_calls=self._parallel_tool_calls,
             max_completion_tokens=self._max_tokens,
             **({"preserve_reasoning_content": True}
-               if self._backend == "callable" and self._pplx_decision_url is not None else {}),
+               if self._backend == "callable" and
+               (self._pplx_decision_url is not None or self._ultra_only_evidence_check) else {}),
         )
         completion_fn = self._chat_completion_fn
         if self._backend == "callable" and completion_fn is None:
@@ -295,6 +302,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
                     on_error="never_raise",
                     pplx_decision_url=self._pplx_decision_url,
                     pplx_fallback_turn=self._pplx_fallback_turn,
+                    ultra_only_evidence_check=self._ultra_only_evidence_check,
                 ),
                 llm=self._build_llm(),
                 retrieve_tool=retrieve_tool,

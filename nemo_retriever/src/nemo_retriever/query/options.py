@@ -77,6 +77,7 @@ class QueryAgenticOptions:
     backend_top_k: int | None = None
     pplx_decision_url: str | None = None
     pplx_fallback_turn: int | None = None
+    ultra_only_evidence_check: bool = False
 
 
 @dataclass(frozen=True)

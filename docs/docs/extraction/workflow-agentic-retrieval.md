@@ -81,7 +81,8 @@ The following options apply only with `--agentic`. For the full flag list, refer
 | `--agentic-react-max-steps` | `50` | Maximum ReAct loop iterations. |
 | `--agentic-reasoning-effort` | `high` | Forwarded on OpenAI-compatible agent LLM calls. Ignored by the local adapter. |
 | `--agentic-pplx-decision-url` | unset | Base URL for a PPLX Decider v1.2 SystemOne service. Enables PPLX checks in `select` mode. |
-| `--agentic-pplx-fallback-turn` | `32` | Number of completed ReAct turns before the fixed check when PPLX is enabled. |
+| `--agentic-pplx-fallback-turn` | `32` | Number of completed ReAct turns before the fixed evidence check. |
+| `--agentic-ultra-only-evidence-check` | off | Use the configured Ultra callable for evidence checks in `select` mode. |
 | `--include-usage` | off | In select mode, print an object with `hits` and provider-reported LLM `usage`. In answer mode, add `usage` to the answer response object. |
 
 Embedding credentials use `NVIDIA_API_KEY` or `NGC_API_KEY` when you call a remote embedding endpoint. The CLI also reuses `--embed-invoke-url`, `--top-k`, `--lancedb-uri`, and `--table-name` from standard retrieval.
@@ -130,6 +131,14 @@ from rechecks and finalization by the agent model. In Python, set
 `pplx_decision_url` on the `AgenticRetrievalConfig` you pass to `AgenticRetriever`.
 Set `pplx_fallback_turn` on the same config to change the fixed check's turn. Use
 `retrieve_with_usage()` to get token counts with the ranking.
+
+For an Ultra-only checker, set `--agentic-ultra-only-evidence-check` or
+`ultra_only_evidence_check=True` in the Python config. Configure Ultra as the
+agent's callable LLM and leave the PPLX URL unset. Ultra receives the same
+evidence and rubric once at each eligible adaptive or scheduled checkpoint.
+An `evidence_complete` score of at least `0.09443528700910912` permits the
+existing compact ranking attempt. A decline, a failed check, or an invalid
+ranking resumes the same ReAct session.
 
 ## Self-hosted Helm Nemotron 3.5 Lightning { #self-hosted-helm-lightning }
 

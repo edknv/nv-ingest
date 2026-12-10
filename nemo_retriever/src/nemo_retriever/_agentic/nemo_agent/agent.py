@@ -70,6 +70,7 @@ class AgentConfig(BaseAgentLoopConfig):
     ensure_new_docs: bool = True
     pplx_decision_url: str | None = None
     pplx_fallback_turn: int | None = None
+    ultra_only_evidence_check: bool = False
 
 
 class Agent(_BaseAgentLoop):
@@ -128,11 +129,12 @@ class Agent(_BaseAgentLoop):
         self._retrieve_tool = retrieve_tool
         self._end_tool = end_tool
         self._pplx_policy: PplxEarlyRanking | None = None
-        if config.pplx_decision_url is not None:
+        if config.pplx_decision_url is not None or config.ultra_only_evidence_check:
             if not is_select or not isinstance(end_tool, FinalResults) or not target_top_k:
-                raise ValueError("PPLX early ranking requires select mode with a final_results tool and a top-k target")
+                raise ValueError("Early ranking requires select mode with a final_results tool and a top-k target")
             self._pplx_policy = PplxEarlyRanking(
-                config.pplx_decision_url, end_tool, int(target_top_k), config.pplx_fallback_turn
+                config.pplx_decision_url, end_tool, int(target_top_k), config.pplx_fallback_turn,
+                ultra_only=config.ultra_only_evidence_check,
             )
 
         tools: Dict[str, BaseTool] = {}

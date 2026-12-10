@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Adaptive early ranking with PPLX and a recheck by the agent LLM."""
+"""Adaptive early ranking using PPLX with a recheck or the agent LLM alone."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ _THRESHOLD = 0.09443528700910912
 _REQUEST_BYTES = 7500
 _RECHECK_STAGE = "ultra_adaptive_evidence_check"
 _ULTRA_ONLY_STAGE = "ultra_only_evidence_check"
-_ULTRA_ONLY_SELECTOR = "https://inference-api.nvidia.com/v1"
 _FINALIZER_STAGE = "pplx_compact_finalize"
 _RUBRIC = {
     "evidence_complete": {
@@ -272,9 +271,14 @@ def _recheck_approves(result: CompletionResult | None) -> bool:
 class PplxEarlyRanking:
     """An optional select-mode policy. Check progress is stored on each run state."""
 
-    def __init__(self, url: str, end_tool: FinalResults, top_k: int, fallback_turn: int | None = None) -> None:
-        self.url = normalize_decision_url(url)
-        self.ultra_only = self.url == _ULTRA_ONLY_SELECTOR
+    def __init__(
+        self, url: str | None, end_tool: FinalResults, top_k: int, fallback_turn: int | None = None,
+        *, ultra_only: bool = False,
+    ) -> None:
+        if ultra_only == (url is not None):
+            raise ValueError("Early ranking requires either a PPLX decision URL or Ultra-only evidence checks")
+        self.url = normalize_decision_url(url) if url is not None else None
+        self.ultra_only = ultra_only
         if fallback_turn is not None and (type(fallback_turn) is not int or fallback_turn < 1):
             raise ValueError("PPLX fallback turn must be a positive integer")
         self.fallback_turn = _DEFAULT_FALLBACK_TURN if fallback_turn is None else fallback_turn
@@ -318,6 +322,7 @@ class PplxEarlyRanking:
                 return None
             checkpoint["approved_by"] = "ultra_only"
         else:
+            assert self.url is not None
             await state.pacer.await_propagation()
             with bind_stage(PPLX_EVIDENCE_STAGE):
                 try:

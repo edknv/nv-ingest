@@ -48,11 +48,13 @@ def _run(
     enable_pplx=True,
     fallback_turn=None,
     cost_increase_after=3,
+    ultra_only=False,
 ):
     calls, decision_turns, evidence = [], [], {}
     native_count = 0
 
     def decide(url, body):
+        assert not ultra_only
         assert url == DECIDER
         request = json.loads(body)
         assert request.pop("model") == "pplx-decider-v1.2"
@@ -71,9 +73,15 @@ def _run(
         usage = {"prompt_tokens": 100, "completion_tokens": 10}
         if early_usage:
             usage["prompt_tokens_details"] = {"cached_tokens": 0}
-        if stage == "ultra_adaptive_evidence_check":
+        if stage in {"ultra_adaptive_evidence_check", "ultra_only_evidence_check"}:
+            if ultra_only:
+                assert kwargs["max_retries"] == kwargs["max_429_retries"] == 1
+            turn = json.loads(messages[-1]["content"])["state"]["completed_hosted_turns"]
+            score = recheck_score(turn) if callable(recheck_score) else recheck_score
+            if score is None:
+                raise OSError("provider unavailable")
             return _completion(
-                json.dumps({"evidence_complete": recheck_score, "further_search_low_value": 0.8}), usage=usage
+                json.dumps({"evidence_complete": score, "further_search_low_value": 0.8}), usage=usage
             )
         if stage == "pplx_compact_finalize":
             ids = IDS[::-1] if not invalid_ranking else IDS[:-1] + ["not-retrieved"]
@@ -91,8 +99,9 @@ def _run(
         llm_model="fixture",
         retriever_fn=lambda *_: [{"doc_id": doc, "score": 1.0, "text": f"Evidence for {doc}"} for doc in IDS],
         max_steps=36,
-        pplx_decision_url=DECIDER if enable_pplx else None,
+        pplx_decision_url=DECIDER if enable_pplx and not ultra_only else None,
         pplx_fallback_turn=fallback_turn,
+        ultra_only_evidence_check=ultra_only,
         chat_completion_fn=complete,
     )
     result = operator._ensure_agent().run_sync("Question", query_id="q")
@@ -146,6 +155,29 @@ def test_missing_cache_telemetry_keeps_fixed_check(monkeypatch):
     result, _, turns, _, _ = _run(monkeypatch, local_score=0.9, early_usage=False)
     assert result.final_doc_ids == IDS[::-1]
     assert turns == [32]
+
+
+@pytest.mark.parametrize("early_score", [0.0, None])
+def test_ultra_only_keeps_fallback_after_early_decline_or_failure(monkeypatch, early_score):
+    result, calls, _, _, usage = _run(
+        monkeypatch, local_score=None, ultra_only=True,
+        recheck_score=lambda turn: early_score if turn < 32 else 0.09443528700910912,
+    )
+    assert result.succeeded and result.final_doc_ids == IDS[::-1]
+    checks = [json.loads(messages[-1]["content"])["state"]["completed_hosted_turns"]
+              for stage, messages, _ in calls if stage == "ultra_only_evidence_check"]
+    assert checks == [6, 32]
+    assert usage["ultra_only_evidence_check"]["early_checks"] == 1
+    assert usage["ultra_only_evidence_check"]["fixed_checks"] == 1
+    assert usage["pplx_compact_finalize"]["fixed_valid_exits"] == 1
+
+
+def test_ultra_only_invalid_rankings_resume_plain_react(monkeypatch):
+    result, calls, _, _, usage = _run(monkeypatch, local_score=None, ultra_only=True, invalid_ranking=True)
+    assert result.succeeded and result.final_doc_ids == IDS
+    assert usage["ultra_only_evidence_check"]["attempts"] == 2
+    assert usage["pplx_compact_finalize"]["attempts"] == 2
+    assert calls[-1][0] == "main_agent"
 
 
 @pytest.mark.parametrize("fallback_turn", [8, 16, 24, 32])

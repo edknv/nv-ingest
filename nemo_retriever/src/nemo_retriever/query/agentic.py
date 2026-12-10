@@ -225,6 +225,7 @@ class AgenticRetrievalConfig:
     # Base URL for optional PPLX early ranking in select mode.
     pplx_decision_url: str | None = None
     pplx_fallback_turn: int | None = None
+    ultra_only_evidence_check: bool = False
 
     def __post_init__(self) -> None:
         invoke_url = _none_if_empty(self.invoke_url)
@@ -233,9 +234,11 @@ class AgenticRetrievalConfig:
             from nemo_retriever._agentic.nemo_agent.pplx import normalize_decision_url
 
             object.__setattr__(self, "pplx_decision_url", normalize_decision_url(self.pplx_decision_url))
+        if self.ultra_only_evidence_check and self.pplx_decision_url is not None:
+            raise ValueError("Ultra-only evidence checks and a PPLX decision URL are mutually exclusive")
         if self.pplx_fallback_turn is not None:
-            if self.pplx_decision_url is None:
-                raise ValueError("pplx_fallback_turn requires pplx_decision_url")
+            if self.pplx_decision_url is None and not self.ultra_only_evidence_check:
+                raise ValueError("pplx_fallback_turn requires an evidence checker")
             if type(self.pplx_fallback_turn) is not int or not 1 <= self.pplx_fallback_turn < self.react_max_steps:
                 raise ValueError("pplx_fallback_turn must be positive and below react_max_steps")
 
@@ -495,6 +498,7 @@ class AgenticRetriever:
             chat_completion_fn=chat_completion_fn,
             pplx_decision_url=self._cfg.pplx_decision_url,
             pplx_fallback_turn=self._cfg.pplx_fallback_turn,
+            ultra_only_evidence_check=self._cfg.ultra_only_evidence_check,
         )
 
     def unload(self) -> None:
@@ -571,8 +575,8 @@ class AgenticRetriever:
             duplicates.
         """
 
-        if self._cfg.pplx_decision_url is not None:
-            raise ValueError("PPLX early ranking is available via retrieve(), which returns ranked documents.")
+        if self._cfg.pplx_decision_url is not None or self._cfg.ultra_only_evidence_check:
+            raise ValueError("Early ranking is available via retrieve(), which returns ranked documents.")
         if len(query_ids) != len(query_texts):
             raise ValueError("query_ids and query_texts must have the same length.")
         caller_query_ids = [str(query_id) for query_id in query_ids]

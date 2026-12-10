@@ -208,13 +208,17 @@ def _local_command(
     agentic_llm_client: opts.AgenticLlmClientOption = None,
     agentic_pplx_decision_url: opts.AgenticPplxDecisionUrlOption = None,
     agentic_pplx_fallback_turn: opts.AgenticPplxFallbackTurnOption = None,
+    agentic_ultra_only_evidence_check: opts.AgenticUltraOnlyEvidenceCheckOption = False,
 ) -> None:
     _validate_output_options(output_format, max_text_chars)
     if agentic_pplx_decision_url is not None and (not agentic or agentic_mode != "select"):
         typer.echo("Error: --agentic-pplx-decision-url requires --agentic with --agentic-mode select.", err=True)
         raise typer.Exit(1)
-    if agentic_pplx_fallback_turn is not None and agentic_pplx_decision_url is None:
-        typer.echo("Error: --agentic-pplx-fallback-turn requires --agentic-pplx-decision-url.", err=True)
+    if agentic_ultra_only_evidence_check and (not agentic or agentic_mode != "select" or agentic_pplx_decision_url):
+        typer.echo("Error: --agentic-ultra-only-evidence-check requires --agentic in select mode without PPLX.", err=True)
+        raise typer.Exit(1)
+    if agentic_pplx_fallback_turn is not None and not (agentic_pplx_decision_url or agentic_ultra_only_evidence_check):
+        typer.echo("Error: --agentic-pplx-fallback-turn requires an evidence checker.", err=True)
         raise typer.Exit(1)
     if include_usage and not agentic:
         typer.echo("Error: --include-usage requires --agentic.", err=True)
@@ -310,6 +314,7 @@ def _local_command(
                     llm_client=agentic_llm_client,
                     pplx_decision_url=agentic_pplx_decision_url,
                     pplx_fallback_turn=agentic_pplx_fallback_turn,
+                    ultra_only_evidence_check=agentic_ultra_only_evidence_check,
                 ),
             )
             with quiet_capture():

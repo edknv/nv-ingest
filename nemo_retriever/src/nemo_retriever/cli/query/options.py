@@ -211,8 +211,12 @@ AgenticPplxFallbackTurnOption = Annotated[
     typer.Option(
         "--agentic-pplx-fallback-turn",
         min=1,
-        help="Completed hosted retrieval turns before the PPLX fallback check. Defaults to 32.",
+        help="Completed hosted retrieval turns before the evidence-check fallback. Defaults to 32.",
     ),
+]
+AgenticUltraOnlyEvidenceCheckOption = Annotated[
+    bool,
+    typer.Option("--agentic-ultra-only-evidence-check", help="Use the configured Ultra model for evidence checks."),
 ]
 AgenticReasoningEffortOption = Annotated[
     str | None,
