@@ -140,6 +140,17 @@ An `evidence_complete` score of at least `0.09443528700910912` permits the
 existing compact ranking attempt. A decline, a failed check, or an invalid
 ranking resumes the same ReAct session.
 
+## Configure retrieval workers in Python { #configure-retrieval-workers-in-python }
+
+Set `retrieval_workers` on the `AgenticRetrievalConfig` you pass to
+`AgenticRetriever` to limit how many retrieval hops can run at the same time.
+The default is `1`. The `num_concurrent` setting controls how many ReAct
+sessions can run at the same time and also caps the number of retrieval workers.
+
+Values greater than `1` require a remote `embedding_endpoint` and a LanceDB
+table with reranking disabled. Each worker uses its own `Retriever` instance
+with the same retrieval settings.
+
 ## Self-hosted Helm Nemotron 3.5 Lightning { #self-hosted-helm-lightning }
 
 Use this path when the agent LLM is the Helm-deployed Nemotron 3.5 Lightning NIM rather than local in-process vLLM or an NVIDIA-hosted Build endpoint.

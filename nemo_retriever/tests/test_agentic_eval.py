@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -621,6 +623,63 @@ def test_agentic_retriever_forwards_candidate_k_per_hop():
         {"query": "first", "top_k": 20, "candidate_k": 20},
         {"query": "later", "top_k": 25, "candidate_k": 25},
     ]
+
+
+def test_agentic_retrieval_workers_use_independent_retrievers_and_return_failed_lease():
+    from nemo_retriever.query.agentic import AgenticRetrievalConfig, AgenticRetriever
+
+    rendezvous = Barrier(2)
+    instances = []
+
+    class IndependentRetriever(FakeRetriever):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            instances.append(self)
+
+        def query(self, query, *, top_k=None, candidate_k=None):
+            if query == "failed request":
+                raise RuntimeError(query)
+            rendezvous.wait(timeout=4)
+            return super().query(query, top_k=top_k, candidate_k=candidate_k)
+
+    cfg = AgenticRetrievalConfig(
+        llm_model="m",
+        invoke_url=_REMOTE_URL,
+        embedding_endpoint=_REMOTE_URL,
+        num_concurrent=4,
+        retrieval_workers=2,
+        top_k=2,
+        candidate_k=3,
+    )
+    with patch("nemo_retriever.query.agentic.Retriever", IndependentRetriever):
+        retriever = AgenticRetriever(cfg)
+    with pytest.raises(RuntimeError, match="failed request"):
+        retriever._retrieve_for_agent("failed request", 2, query_id="failed")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(retriever._retrieve_for_agent, "first", 2, query_id="1")
+        second = executor.submit(retriever._retrieve_for_agent, "second", 2, query_id="2")
+        assert first.result(timeout=5) == second.result(timeout=5)
+
+    assert len(instances) == 2
+    assert sorted(call["query"] for instance in instances for call in instance.query_calls) == ["first", "second"]
+    assert all(len(instance.query_calls) == 1 and instance.query_calls[0]["candidate_k"] == 3 for instance in instances)
+    assert set(retriever._hit_cache) == {("1", "doc_1"), ("1", "other_2"), ("2", "doc_1"), ("2", "other_2")}
+
+
+@pytest.mark.parametrize("settings", [{"embedding_endpoint": None}, {"vdb_op": "milvus"}, {"rerank": True}])
+def test_agentic_retrieval_workers_validate_supported_retrieval_paths(settings):
+    from nemo_retriever.query.agentic import AgenticRetrievalConfig
+
+    options = {
+        "llm_model": "m",
+        "invoke_url": _REMOTE_URL,
+        "embedding_endpoint": _REMOTE_URL,
+        "retrieval_workers": 2,
+        **settings,
+    }
+    with pytest.raises(ValueError, match="Multiple retrieval workers require"):
+        AgenticRetrievalConfig(**options)
 
 
 @patch("nemo_retriever.query.agentic.Retriever", FakeRetriever)

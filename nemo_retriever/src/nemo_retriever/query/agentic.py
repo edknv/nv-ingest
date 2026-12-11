@@ -15,6 +15,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import LifoQueue
 from typing import Any, Literal, Optional, Sequence
 
 import pandas as pd
@@ -226,6 +227,8 @@ class AgenticRetrievalConfig:
     pplx_decision_url: str | None = None
     pplx_fallback_turn: int | None = None
     ultra_only_evidence_check: bool = False
+    retrieval_workers: int = 1
+    """Maximum independent classic retrievers for concurrent retrieval calls."""
 
     def __post_init__(self) -> None:
         invoke_url = _none_if_empty(self.invoke_url)
@@ -312,11 +315,22 @@ class AgenticRetrievalConfig:
             ("text_truncation", self.text_truncation, 0),
             ("top_k", self.top_k, 1),
             ("num_concurrent", self.num_concurrent, 1),
+            ("retrieval_workers", self.retrieval_workers, 1),
         ):
             integer_error = agentic_int_min_error(value, field_name=field_name, min_value=min_value)
             if integer_error:
                 raise ValueError(integer_error)
             object.__setattr__(self, field_name, agentic_int_value(value, field_name=field_name))
+
+        if self.retrieval_workers > 1 and (
+            not _none_if_empty(self.embedding_endpoint)
+            or str(self.vdb_op).lower() != "lancedb"
+            or self.rerank
+            or self.reranker
+        ):
+            raise ValueError(
+                "Multiple retrieval workers require a remote embedding endpoint and LanceDB with reranking disabled."
+            )
 
         if self.candidate_k is not None:
             candidate_error = agentic_int_min_error(self.candidate_k, field_name="candidate_k", min_value=1)
@@ -431,24 +445,34 @@ class AgenticRetriever:
             }
         )
 
-        self._retriever = Retriever(
-            vdb_kwargs={
-                "vdb_op": str(cfg.vdb_op),
-                "vdb_kwargs": dict(cfg.vdb_kwargs or {}),
-            },
-            embed_kwargs=embed_kwargs,
-            top_k=AGENTIC_RETRIEVER_TOP_K,
-            rerank=bool(cfg.rerank or cfg.reranker),
-            rerank_kwargs={
-                "model_name": cfg.reranker,
-                # NemotronRerankActor selects its remote CPU variant on
-                # ``rerank_invoke_url``; any other key silently loads a local model.
-                "rerank_invoke_url": (cfg.reranker_endpoint or "").strip() or None,
-                "api_key": cfg.reranker_api_key,
-                "local_reranker_backend": str(cfg.local_reranker_backend),
-                "modality": str(cfg.embed_modality),
-            },
-        )
+        def create_retriever() -> Retriever:
+            return Retriever(
+                vdb_kwargs={
+                    "vdb_op": str(cfg.vdb_op),
+                    "vdb_kwargs": dict(cfg.vdb_kwargs or {}),
+                },
+                embed_kwargs=dict(embed_kwargs),
+                top_k=AGENTIC_RETRIEVER_TOP_K,
+                rerank=bool(cfg.rerank or cfg.reranker),
+                rerank_kwargs={
+                    "model_name": cfg.reranker,
+                    # NemotronRerankActor selects its remote CPU variant on
+                    # ``rerank_invoke_url``; any other key silently loads a local model.
+                    "rerank_invoke_url": (cfg.reranker_endpoint or "").strip() or None,
+                    "api_key": cfg.reranker_api_key,
+                    "local_reranker_backend": str(cfg.local_reranker_backend),
+                    "modality": str(cfg.embed_modality),
+                },
+            )
+
+        self._retriever = create_retriever()
+        self._retrieval_pool: LifoQueue[Retriever] | None = None
+        workers = min(cfg.retrieval_workers, cfg.num_concurrent)
+        if workers > 1:
+            self._retrieval_pool = LifoQueue(maxsize=workers)
+            self._retrieval_pool.put_nowait(self._retriever)
+            for _ in range(workers - 1):
+                self._retrieval_pool.put_nowait(create_retriever())
         self._lock = threading.Lock()
         self._chat_completion_fn: Any | None = None
         # Classic hits keyed by (graph query_id, doc_id), captured on every
@@ -725,17 +749,23 @@ class AgenticRetriever:
     def _retrieve_for_agent(self, query_text: str, top_k: int, *, query_id: str = "") -> list[dict[str, Any]]:
         """Retriever callback used by ``ReActAgentOperator``.
 
-        Retrieval is serialized across concurrent ReAct workers via ``self._lock``
-        because the shared ``Retriever`` is not assumed thread-safe. This caps the
-        retrieval hop at single-threaded throughput; it is intentional and not the
-        bottleneck, since per-query cost is dominated by the multi-step LLM calls,
-        which still run concurrently under ``num_concurrent > 1``.
+        Each concurrent retrieval leases its own classic ``Retriever`` for the
+        duration of one search. The default uses a single instance protected
+        by ``self._lock``.
         """
 
         candidate_k = max(int(self._cfg.candidate_k), int(top_k)) if self._cfg.candidate_k is not None else None
         chunk_pool_k = candidate_k if candidate_k is not None else int(top_k)
-        with self._lock:
-            hits = self._retriever.query(str(query_text), top_k=chunk_pool_k, candidate_k=candidate_k)
+        pool = self._retrieval_pool
+        if pool is None:
+            with self._lock:
+                hits = self._retriever.query(str(query_text), top_k=chunk_pool_k, candidate_k=candidate_k)
+        else:
+            retriever = pool.get()
+            try:
+                hits = retriever.query(str(query_text), top_k=chunk_pool_k, candidate_k=candidate_k)
+            finally:
+                pool.put_nowait(retriever)
 
         docs: list[dict[str, Any]] = []
         seen_doc_ids: set[str] = set()
