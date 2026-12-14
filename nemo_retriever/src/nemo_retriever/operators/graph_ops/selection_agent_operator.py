@@ -14,14 +14,16 @@ run the selection agent, otherwise fall back to the RRF ranking.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 
 from nemo_retriever._agentic.nemo_agent import SelectionAgent, SelectionAgentConfig
 from nemo_retriever._agentic.nemo_agent.atif import persist_atif_trajectory
-from nemo_retriever._agentic.nemo_agent.llm import create_llm, create_llm_config
-from nemo_retriever._agentic.nemo_agent.results import AgentRunResult
+from nemo_retriever._agentic.nemo_agent.llm import bind_query_id, bind_stage, create_llm, create_llm_config
+from nemo_retriever._agentic.nemo_agent.pplx import _focused_text
+from nemo_retriever._agentic.nemo_agent.results import ERROR_BAD_FINISH_REASON, AgentRunResult
 from nemo_retriever.operators.abstract_operator import AbstractOperator
 from nemo_retriever.operators.cpu_operator import CPUOperator
 
@@ -32,6 +34,14 @@ _LOG_DOC_ID_LIMIT = 20
 
 #: Max LLM steps for the selection sub-agent (mirrors the reference workflow).
 _SELECTION_MAX_STEPS = 10
+COMPACT_TERMINAL_STAGE = "compact_terminal_selector"
+COMPACT_TERMINAL_COMPLETION_TOKENS = 32_768
+_NATIVE_POOL_MINIMUM = 480
+_FULL_TEXT_DOCUMENTS = 8
+_TEXT_CHARACTERS = 2400
+_LEADING_CHARACTERS = 400
+_TOTAL_TEXT_CHARACTERS = 300_000
+_EXCERPT_SEPARATOR = "\n[…]\n"
 
 
 def _preview_text(value: Any, *, limit: int = _LOG_PREVIEW_CHARS) -> str:
@@ -39,6 +49,30 @@ def _preview_text(value: Any, *, limit: int = _LOG_PREVIEW_CHARS) -> str:
     if len(text) <= limit:
         return text
     return text[:limit].rstrip() + "..."
+
+
+def _compact_documents(question: str, documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    remaining = len(documents) - _FULL_TEXT_DOCUMENTS
+    if remaining <= 0:
+        return documents
+    protected = sum(len(document["text"]) for document in documents[:_FULL_TEXT_DOCUMENTS])
+    if protected >= _TOTAL_TEXT_CHARACTERS:
+        return documents
+    limit = min(_TEXT_CHARACTERS, (_TOTAL_TEXT_CHARACTERS - protected) // remaining)
+    span = limit - _LEADING_CHARACTERS - len(_EXCERPT_SEPARATOR)
+    terms = set(re.findall(r"\w{3,}", question.casefold()))
+    compact = documents[:_FULL_TEXT_DOCUMENTS]
+    for document in documents[_FULL_TEXT_DOCUMENTS:]:
+        text = document["text"]
+        if len(text) > limit:
+            if span > 0:
+                excerpt = _focused_text(terms, text[_LEADING_CHARACTERS:], span)
+                text = text[:_LEADING_CHARACTERS] + _EXCERPT_SEPARATOR + excerpt
+            else:
+                text = text[:limit]
+            document = {**document, "text": text}
+        compact.append(document)
+    return compact
 
 
 class SelectionAgentOperator(AbstractOperator, CPUOperator):
@@ -112,6 +146,9 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
     chat_completion_fn : callable, optional
         OpenAI-compatible completion callable (e.g. the local in-process vLLM
         adapter). When set, forwarded to the ``"callable"`` LLM backend.
+    compact_terminal_rrf_fallback : bool
+        Try compact evidence for eligible terminal pools and use RRF directly
+        when the compact response reaches its completion limit.
 
     Notes
     -----
@@ -140,6 +177,7 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
         temperature: Optional[float] = None,
         backend: str = "callable",
         chat_completion_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        compact_terminal_rrf_fallback: bool = False,
     ) -> None:
         super().__init__()
         self._llm_model = llm_model
@@ -156,6 +194,7 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
         # When set, an OpenAI-compatible completion callable (e.g. the in-process
         # local vLLM adapter). Forwarded to the "callable" LLM backend by _build_llm.
         self._chat_completion_fn = chat_completion_fn
+        self._compact_terminal_rrf_fallback = compact_terminal_rrf_fallback
 
         if invoke_url is not None:
             self._invoke_url = invoke_url
@@ -173,12 +212,13 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
 
         # Built lazily on first process(); never part of the picklable ctor state.
         self._sel: Optional[SelectionAgent] = None
+        self._compact_sel: Optional[SelectionAgent] = None
 
     # ------------------------------------------------------------------
     # private agent construction (lazy, memoized)
     # ------------------------------------------------------------------
 
-    def _build_llm(self) -> Any:
+    def _build_llm(self, *, compact: bool = False) -> Any:
         config = create_llm_config(
             self._backend,
             model=str(self._llm_model),
@@ -187,7 +227,7 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
             reasoning_effort=self._reasoning_effort or None,
             temperature=self._temperature,
             parallel_tool_calls=self._parallel_tool_calls,
-            max_completion_tokens=self._max_tokens,
+            max_completion_tokens=COMPACT_TERMINAL_COMPLETION_TOKENS if compact else self._max_tokens,
         )
         completion_fn = self._chat_completion_fn
         if self._backend == "callable" and completion_fn is None:
@@ -200,22 +240,29 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
         kwargs = {"completion_fn": completion_fn} if completion_fn is not None else {}
         return create_llm(config, **kwargs)
 
-    def _ensure_agent(self) -> SelectionAgent:
-        if self._sel is None:
-            self._sel = SelectionAgent(
-                config=SelectionAgentConfig(
-                    target_top_k=int(self._top_k),
-                    extended_relevance=True,
-                    enable_think=False,
-                    end_tool_with_msg=False,
-                    shrink_attempts=2,
-                    max_steps=int(self._max_steps),
-                    on_error="never_raise",
-                    system_prompt=self._system_prompt_override,
-                ),
-                llm=self._build_llm(),
-            )
-        return self._sel
+    def _ensure_agent(self, *, compact: bool = False) -> SelectionAgent:
+        agent = self._compact_sel if compact else self._sel
+        if agent is not None:
+            return agent
+        agent = SelectionAgent(
+            config=SelectionAgentConfig(
+                target_top_k=int(self._top_k),
+                extended_relevance=True,
+                enable_think=False,
+                end_tool_with_msg=False,
+                shrink_attempts=2,
+                max_steps=int(self._max_steps),
+                on_error="never_raise",
+                system_prompt=self._system_prompt_override,
+            ),
+            llm=self._build_llm(compact=compact),
+            stage=COMPACT_TERMINAL_STAGE if compact else None,
+        )
+        if compact:
+            self._compact_sel = agent
+        else:
+            self._sel = agent
+        return agent
 
     def pop_query_usage(self, query_id: str) -> Dict[str, Any]:
         """Transfer the accumulated provider usage for one query to the caller.
@@ -237,9 +284,11 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
         backend. A second call for the same ID returns an empty mapping unless
         additional LLM calls have recorded new usage.
         """
-        if self._sel is None:
-            return {}
-        return self._sel.llm.pop_query_usage(str(query_id))
+        usage = {}
+        for agent in (self._sel, self._compact_sel):
+            if agent is not None:
+                usage.update(agent.llm.pop_query_usage(str(query_id)))
+        return usage
 
     # ------------------------------------------------------------------
     # AbstractOperator interface
@@ -299,7 +348,9 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
                 doc_ids = []
                 result_source = ""
                 # Tier 2: run the selection agent over the RRF candidates.
-                if documents:
+                if self._compact_terminal_rrf_fallback and self._top_k <= len(documents) < _NATIVE_POOL_MINIMUM:
+                    doc_ids, result_source = self._try_compact(query_text, documents, scores, str(query_id))
+                if documents and not doc_ids:
                     result = self._run_selection(query_text, documents, scores, str(query_id))
                     if result is not None and result.succeeded and result.final_doc_ids:
                         doc_ids = [str(d) for d in result.final_doc_ids][: int(self._top_k)]
@@ -366,10 +417,13 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
         documents: List[Dict[str, Any]],
         scores: Optional[Dict[str, float]],
         query_id: str,
+        *,
+        compact: bool = False,
     ) -> Optional[AgentRunResult]:
         """Run the selection agent, returning None on an unexpected failure."""
         try:
-            result = self._ensure_agent().select_sync(
+            agent = self._ensure_agent(compact=True) if compact else self._ensure_agent()
+            result = agent.select_sync(
                 query_text,
                 documents,
                 scores=scores,
@@ -381,3 +435,31 @@ class SelectionAgentOperator(AbstractOperator, CPUOperator):
         except Exception as exc:  # production: fall back to RRF rather than crash
             logger.warning("SelectionAgentOperator: selection failed for query %r: %s", query_id, exc, exc_info=True)
             return None
+
+    def _try_compact(
+        self, query: str, documents: List[Dict[str, Any]], scores: Optional[Dict[str, float]], query_id: str
+    ) -> tuple[List[str], str]:
+        compact = _compact_documents(query, documents)
+        if compact == documents:
+            return [], ""
+        result = self._run_selection(query, compact, scores, query_id, compact=True)
+        candidates = [document["id"] for document in documents]
+        ranks = result.final_doc_ids if result is not None and result.succeeded else []
+        valid = len(ranks) == self._top_k and len(set(ranks)) == self._top_k and set(ranks) <= set(candidates)
+        error = result.error if result is not None else None
+        use_rrf = (
+            error is not None and error.category == ERROR_BAD_FINISH_REASON
+            and error.message == "LLM failed with finish_reason 'length'"
+        )
+        if self._compact_sel is not None:
+            with bind_query_id(query_id), bind_stage(COMPACT_TERMINAL_STAGE):
+                self._compact_sel.llm._record_usage({
+                    "compact_selection_attempts": 1,
+                    "valid_compact_rankings": int(valid),
+                    "rrf_after_completion_length": int(use_rrf),
+                })
+        if valid:
+            return ranks, "selection_agent"
+        if use_rrf:
+            return candidates[: self._top_k], "rrf"
+        return [], ""

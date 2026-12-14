@@ -140,6 +140,23 @@ An `evidence_complete` score of at least `0.09443528700910912` permits the
 existing compact ranking attempt. A decline, a failed check, or an invalid
 ranking resumes the same ReAct session.
 
+## Use compact terminal ranking in Python { #use-compact-terminal-ranking-in-python }
+
+Set `compact_terminal_rrf_fallback=True` on the `AgenticRetrievalConfig` you
+pass to `AgenticRetriever` to enable compact terminal ranking for ranked
+retrieval. The option defaults to `False`.
+
+When ReAct ends without a ranking, the selector can make a compact attempt on
+a pool of fewer than 480 candidates. It retains the candidate IDs and scores,
+limits candidate text to 300,000 characters, and allows up to 32,768 completion
+tokens for the request.
+
+The retriever accepts a compact ranking with `top_k` distinct candidate IDs.
+If the compact request reaches its completion limit, the retriever returns the
+first `top_k` candidates in reciprocal rank fusion order. Other unsuccessful
+attempts go through the standard selector. Returned documents are rehydrated
+from the original retrieval hits.
+
 ## Configure retrieval workers in Python { #configure-retrieval-workers-in-python }
 
 Set `retrieval_workers` on the `AgenticRetrievalConfig` you pass to

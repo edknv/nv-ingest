@@ -16,6 +16,7 @@ Run with:
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -461,6 +462,58 @@ class TestSelectionAgentOperator:
 
         assert result["doc_id"].tolist() == ["d1", "d3"]
         assert result["result_source"].tolist() == ["rrf", "rrf"]
+
+    @pytest.mark.parametrize(
+        "finish_reason, size, budgets, expected_ids, source",
+        [
+            ("length", 12, [32768], ["d0", "d1"], "rrf"),
+            ("content_filter", 12, [32768, 16384], ["d2", "d3"], "selection_agent"),
+            ("tool_calls", 12, [32768], ["d2", "d3"], "selection_agent"),
+            ("length", 480, [16384], ["d2", "d3"], "selection_agent"),
+        ],
+    )
+    def test_compact_terminal_outcomes(self, finish_reason, size, budgets, expected_ids, source):
+        from nemo_retriever.operators.graph_ops.selection_agent_operator import COMPACT_TERMINAL_STAGE
+
+        calls = []
+
+        def complete(*, max_tokens, tools, **kwargs):
+            calls.append(max_tokens)
+            reason = finish_reason if max_tokens == 32768 else "tool_calls"
+            message = {"role": "assistant", "content": ""}
+            if reason == "tool_calls":
+                message["tool_calls"] = [{
+                    "id": "rank",
+                    "type": "function",
+                    "function": {
+                        "name": tools[0]["function"]["name"],
+                        "arguments": json.dumps({"doc_ids": ["d2", "d3"]}),
+                    },
+                }]
+            return {
+                "choices": [{"finish_reason": reason, "message": message}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 4,
+                          "prompt_tokens_details": {"cached_tokens": 0}},
+            }
+
+        frame = pd.DataFrame({
+            "query_id": ["q"] * size,
+            "query_text": ["What causes inflation?"] * size,
+            "doc_id": [f"d{i}" for i in range(size)],
+            "text": ["Inflation and interest rates. " * 120] * size,
+            "rrf_score": [1.0 / (1 + i) for i in range(size)],
+        })
+        op = self._op(max_tokens=16384, compact_terminal_rrf_fallback=True, chat_completion_fn=complete)
+        result = op.run(frame)
+        usage = op.pop_query_usage("q")
+        assert calls == budgets
+        assert result["doc_id"].tolist() == expected_ids
+        assert set(result["result_source"]) == {source}
+        if 32768 in budgets:
+            assert usage[COMPACT_TERMINAL_STAGE]["rrf_after_completion_length"] == int(finish_reason == "length")
+            assert usage[COMPACT_TERMINAL_STAGE]["prompt_tokens"] == 100
+        if 16384 in budgets:
+            assert usage["top2_agent"]["prompt_tokens"] == 100
 
     def test_message_column_empty(self):
         from nemo_retriever.operators.graph_ops.selection_agent_operator import SelectionAgentOperator

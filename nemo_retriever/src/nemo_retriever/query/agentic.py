@@ -229,6 +229,8 @@ class AgenticRetrievalConfig:
     ultra_only_evidence_check: bool = False
     retrieval_workers: int = 1
     """Maximum independent classic retrievers for concurrent retrieval calls."""
+    compact_terminal_rrf_fallback: bool = False
+    """Try compact terminal ranking and use RRF if it reaches the completion limit."""
 
     def __post_init__(self) -> None:
         invoke_url = _none_if_empty(self.invoke_url)
@@ -239,6 +241,8 @@ class AgenticRetrievalConfig:
             object.__setattr__(self, "pplx_decision_url", normalize_decision_url(self.pplx_decision_url))
         if self.ultra_only_evidence_check and self.pplx_decision_url is not None:
             raise ValueError("Ultra-only evidence checks and a PPLX decision URL are mutually exclusive")
+        if type(self.compact_terminal_rrf_fallback) is not bool:
+            raise ValueError("compact_terminal_rrf_fallback must be a boolean")
         if self.pplx_fallback_turn is not None:
             if self.pplx_decision_url is None and not self.ultra_only_evidence_check:
                 raise ValueError("pplx_fallback_turn requires an evidence checker")
@@ -601,6 +605,8 @@ class AgenticRetriever:
 
         if self._cfg.pplx_decision_url is not None or self._cfg.ultra_only_evidence_check:
             raise ValueError("Early ranking is available via retrieve(), which returns ranked documents.")
+        if self._cfg.compact_terminal_rrf_fallback:
+            raise ValueError("Compact terminal ranking is available via retrieve(), which returns ranked documents.")
         if len(query_ids) != len(query_texts):
             raise ValueError("query_ids and query_texts must have the same length.")
         caller_query_ids = [str(query_id) for query_id in query_ids]
@@ -704,6 +710,7 @@ class AgenticRetriever:
             backend=self._cfg.llm_client,
             max_tokens=self._cfg.max_tokens,
             chat_completion_fn=chat_completion_fn,
+            compact_terminal_rrf_fallback=self._cfg.compact_terminal_rrf_fallback,
         )
         pipeline = (
             AgenticQueryInputOperator()

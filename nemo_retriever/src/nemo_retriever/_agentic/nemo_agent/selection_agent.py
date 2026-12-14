@@ -118,11 +118,11 @@ class SelectionAgent(_BaseAgentLoop):
     the *configured* k, even when a run's feasible k is smaller.
     """
 
-    def __init__(self, config: SelectionAgentConfig, llm: BaseLLMBackend) -> None:
+    def __init__(self, config: SelectionAgentConfig, llm: BaseLLMBackend, *, stage: str | None = None) -> None:
         if not isinstance(config, SelectionAgentConfig):
             raise TypeError(f"config must be a SelectionAgentConfig, got {type(config).__name__}.")
         super().__init__(config=config, llm=llm)
-        self._stage = f"top{config.target_top_k}_agent"
+        self._stage = stage or f"top{config.target_top_k}_agent"
         self._auto_user_msg = build_auto_continue_msg(_END_TOOL_NAME, _END_PAYLOAD_PHRASE)
         self._prompt_name = config.system_prompt or _DEFAULT_SELECTION_PROMPT
         self._think_tool: Optional[SelectionThinkTool] = (
