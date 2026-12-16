@@ -271,7 +271,7 @@ class TestLogAnswerSalvage:
         assert LogAnswer().salvage_payload({"citations": ["doc_1"]}) is None
 
 
-def test_open_evidence_cites_the_recovered_pdf_page(tmp_path):
+def test_open_evidence_cites_the_recovered_pdf_page(tmp_path, monkeypatch):
     from pathlib import Path
     from shutil import copyfile
     from threading import Lock
@@ -287,22 +287,29 @@ def test_open_evidence_cites_the_recovered_pdf_page(tmp_path):
         if kwargs["messages"][-1]["role"] != "tool":
             assert "open_evidence" in _offered_tool_names(kwargs)
             return _tool_call_response("open_evidence", {"doc_id": "source_1"})
-        (evidence,) = json.loads(kwargs["messages"][-1]["content"][0]["text"])["evidence"]
+        (evidence,) = json.loads(kwargs["messages"][-1]["content"])["evidence"]
         assert evidence["fidelity"] == "pdf_text_layer"
         assert evidence["text"] != "Indexed preview"
         evidence_ids.append(evidence["id"])
         return _tool_call_response("log_answer", {"answer": "The answer", "citations": evidence_ids})
 
+    async def retrieve(_query, _top_k):
+        return [{"id": "source_1", "text": "Indexed preview", "score": 1}]
+
+    llm = create_llm(create_llm_config("callable", model="test-model"), completion_fn=completion)
+
+    async def complete_async(messages, tools=None, **kwargs):
+        return llm._completion_impl(messages, tools, **kwargs)
+
+    monkeypatch.setattr(llm, "_acompletion_impl", complete_async)
     with RecoveryCorpus(tmp_path, "open_evidence") as corpus:
         agent = RecoveryAgent(
             corpus=corpus,
             hit_cache=cache,
             hit_cache_lock=Lock(),
-            config=_answer_config(),
-            llm=create_llm(create_llm_config("callable", model="test-model"), completion_fn=completion),
-            retrieve_tool=create_retrieve_tool(
-                "default", lambda *_: [{"id": "source_1", "text": "Indexed preview", "score": 1}]
-            ),
+            config=AgentConfig(mode="answer", max_steps=2, end_tool_with_msg=False, on_error="raise_all"),
+            llm=llm,
+            retrieve_tool=create_retrieve_tool("default", retrieve),
         )
         result = agent.run_sync("Which passage?", query_id="q1")
     assert result.succeeded
