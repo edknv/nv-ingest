@@ -269,3 +269,55 @@ class TestLogAnswerSalvage:
 
     def test_citations_alone_salvages_nothing(self):
         assert LogAnswer().salvage_payload({"citations": ["doc_1"]}) is None
+
+
+def test_open_evidence_cites_the_recovered_pdf_page(tmp_path):
+    from pathlib import Path
+    from shutil import copyfile
+    from threading import Lock
+
+    from nemo_retriever.query._recovery_experiment import RecoveryAgent, RecoveryCorpus
+
+    pdf = Path(__file__).resolve().parents[2] / "data" / "woods_frost.pdf"
+    copyfile(pdf, tmp_path / "source.pdf")
+    cache = {("q1", "source_1"): {"pdf_basename": "source", "page_number": 1, "text": "Indexed preview"}}
+    evidence_ids = []
+
+    def completion(**kwargs):
+        if kwargs["messages"][-1]["role"] != "tool":
+            assert "open_evidence" in _offered_tool_names(kwargs)
+            return _tool_call_response("open_evidence", {"doc_id": "source_1"})
+        (evidence,) = json.loads(kwargs["messages"][-1]["content"][0]["text"])["evidence"]
+        assert evidence["fidelity"] == "pdf_text_layer"
+        assert evidence["text"] != "Indexed preview"
+        evidence_ids.append(evidence["id"])
+        return _tool_call_response("log_answer", {"answer": "The answer", "citations": evidence_ids})
+
+    with RecoveryCorpus(tmp_path, "open_evidence") as corpus:
+        agent = RecoveryAgent(
+            corpus=corpus,
+            hit_cache=cache,
+            hit_cache_lock=Lock(),
+            config=_answer_config(),
+            llm=create_llm(create_llm_config("callable", model="test-model"), completion_fn=completion),
+            retrieve_tool=create_retrieve_tool(
+                "default", lambda *_: [{"id": "source_1", "text": "Indexed preview", "score": 1}]
+            ),
+        )
+        result = agent.run_sync("Which passage?", query_id="q1")
+    assert result.succeeded
+    assert result.citations == evidence_ids
+    assert result.retrieval_log[-1]["output"][0]["id"] == evidence_ids[0]
+    assert cache[("q1", evidence_ids[0])]["pdf_basename"] == "source"
+
+
+def test_search_lexical_returns_matching_corpus_text_and_respects_exclusions(tmp_path):
+    from nemo_retriever.query._recovery_experiment import RecoveryCorpus
+
+    (tmp_path / "doc-1.txt").write_text("The exception for XYZ-307 is documented here.", encoding="utf-8")
+    (tmp_path / "doc-2.txt").write_text("The default applies to otherwise similar documents.", encoding="utf-8")
+    with RecoveryCorpus(tmp_path, "search_lexical") as corpus:
+        results = corpus.search(query="XYZ-307", excluded=set())
+        assert [result["pdf_basename"] for result in results] == ["doc-1"]
+        assert "XYZ-307" in results[0]["text"]
+        assert corpus.search(query="XYZ-307", excluded={"doc-1"}) == []

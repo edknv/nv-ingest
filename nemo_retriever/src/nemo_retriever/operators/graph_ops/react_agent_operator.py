@@ -213,6 +213,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         # Built lazily on first process() so the live Agent/LLM (which hold a
         # litellm client + lock) are never part of the picklable ctor state.
         self._agent: Optional[Agent] = None
+        self._agent_factory = Agent
 
     # ------------------------------------------------------------------
     # private agent construction (lazy, memoized)
@@ -272,7 +273,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
                 name="retrieve",
                 default_top_k=int(self._retriever_top_k),
             )
-            self._agent = Agent(
+            self._agent = self._agent_factory(
                 config=AgentConfig(
                     mode=self._mode,
                     target_top_k=int(self._target_top_k),

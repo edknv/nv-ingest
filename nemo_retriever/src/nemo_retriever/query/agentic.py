@@ -443,6 +443,10 @@ class AgenticRetriever:
         # Only final selected ids are rehydrated; reset for each retrieve().
         self._hit_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._hit_cache_lock = threading.Lock()
+        self._recovery_experiment = None
+
+    def _set_recovery_experiment(self, corpus: Any) -> None:
+        self._recovery_experiment = corpus
 
     def _get_chat_completion_fn(self) -> Any | None:
         if self._cfg.llm_backend == "openai_compatible":
@@ -464,7 +468,7 @@ class AgenticRetriever:
         from nemo_retriever.operators.graph_ops.react_agent_operator import ReActAgentOperator
 
         target_top_k = int(self._cfg.top_k)
-        return ReActAgentOperator(
+        operator = ReActAgentOperator(
             invoke_url=_none_if_empty(self._cfg.invoke_url),
             llm_model=str(self._cfg.llm_model),
             retriever_fn=self._retrieve_for_agent,
@@ -482,6 +486,18 @@ class AgenticRetriever:
             max_tokens=self._cfg.max_tokens,
             chat_completion_fn=chat_completion_fn,
         )
+        if mode == "answer" and self._recovery_experiment is not None:
+            from functools import partial
+
+            from nemo_retriever.query._recovery_experiment import RecoveryAgent
+
+            operator._agent_factory = partial(
+                RecoveryAgent,
+                corpus=self._recovery_experiment,
+                hit_cache=self._hit_cache,
+                hit_cache_lock=self._hit_cache_lock,
+            )
+        return operator
 
     def unload(self) -> None:
         """Release the in-process agent LLM owned by this retriever.
