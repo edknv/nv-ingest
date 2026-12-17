@@ -444,9 +444,11 @@ class AgenticRetriever:
         self._hit_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._hit_cache_lock = threading.Lock()
         self._recovery_experiment = None
+        self._fixed_answer_hits = None
 
-    def _set_recovery_experiment(self, corpus: Any) -> None:
+    def _set_recovery_experiment(self, corpus: Any, *, fixed_hits: Any = None) -> None:
         self._recovery_experiment = corpus
+        self._fixed_answer_hits = fixed_hits
 
     def _get_chat_completion_fn(self) -> Any | None:
         if self._cfg.llm_backend == "openai_compatible":
@@ -468,10 +470,11 @@ class AgenticRetriever:
         from nemo_retriever.operators.graph_ops.react_agent_operator import ReActAgentOperator
 
         target_top_k = int(self._cfg.top_k)
+        fixed_search = mode == "answer" and self._fixed_answer_hits is not None
         operator = ReActAgentOperator(
             invoke_url=_none_if_empty(self._cfg.invoke_url),
             llm_model=str(self._cfg.llm_model),
-            retriever_fn=self._retrieve_for_agent,
+            retriever_fn=self._retrieve_fixed_answer_hits if fixed_search else self._retrieve_for_agent,
             retriever_fn_accepts_query_id=True,
             retriever_top_k=max(AGENTIC_RETRIEVER_TOP_K, target_top_k),
             target_top_k=target_top_k,
@@ -486,7 +489,7 @@ class AgenticRetriever:
             max_tokens=self._cfg.max_tokens,
             chat_completion_fn=chat_completion_fn,
         )
-        if mode == "answer" and self._recovery_experiment is not None:
+        if mode == "answer" and (fixed_search or self._recovery_experiment is not None):
             from functools import partial
 
             from nemo_retriever.query._recovery_experiment import RecoveryAgent
@@ -496,8 +499,18 @@ class AgenticRetriever:
                 corpus=self._recovery_experiment,
                 hit_cache=self._hit_cache,
                 hit_cache_lock=self._hit_cache_lock,
+                fixed_search=fixed_search,
             )
         return operator
+
+    def _retrieve_fixed_answer_hits(self, _query: str, top_k: int, *, query_id: str) -> list[dict[str, Any]]:
+        pages = self._fixed_answer_hits[query_id][:top_k]
+        with self._hit_cache_lock:
+            self._hit_cache.update({(query_id, page_id): hit for page_id, hit in pages})
+        return [
+            {"doc_id": page_id, "text": hit["text"], "score": 1 / rank}
+            for rank, (page_id, hit) in enumerate(pages, start=1)
+        ]
 
     def unload(self) -> None:
         """Release the in-process agent LLM owned by this retriever.

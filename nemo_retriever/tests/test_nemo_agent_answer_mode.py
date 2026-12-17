@@ -328,3 +328,27 @@ def test_search_lexical_returns_matching_corpus_text_and_respects_exclusions(tmp
         assert [result["pdf_basename"] for result in results] == ["doc-1"]
         assert "XYZ-307" in results[0]["text"]
         assert corpus.search(query="XYZ-307", excluded={"doc-1"}) == []
+
+
+def test_open_evidence_uses_bounded_ocr_for_scanned_pdf(tmp_path, monkeypatch):
+    from pathlib import Path
+    from shutil import copyfile
+    from types import SimpleNamespace
+
+    from nemo_retriever.query import _recovery_experiment as recovery
+
+    pdf = Path(__file__).resolve().parents[2] / "data" / "scanned_only.pdf"
+    copyfile(pdf, tmp_path / "source.pdf")
+    monkeypatch.setattr(recovery.shutil, "which", lambda _: "tesseract")
+
+    def ocr(command, *, input, capture_output, check, timeout):
+        assert command == ["tesseract", "stdin", "stdout", "--psm", "6"]
+        assert input.startswith(b"\x89PNG")
+        assert capture_output and check and timeout == 30
+        return SimpleNamespace(stdout=b"Recovered row and value.")
+
+    monkeypatch.setattr(recovery.subprocess, "run", ocr)
+    with recovery.RecoveryCorpus(tmp_path, "open_evidence") as corpus:
+        hit = corpus.open_page({"pdf_basename": "Source", "page_number": 1}, region="left")
+    assert hit["fidelity"] == "ocr"
+    assert hit["text"] == "Recovered row and value."
