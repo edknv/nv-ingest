@@ -78,6 +78,29 @@ def _offered_tool_names(call_kwargs: dict) -> set:
     return {spec["function"]["name"] for spec in call_kwargs["tools"]}
 
 
+def test_compact_repeat_hit_sends_evidence_when_the_first_hit_has_no_passage():
+    requests = []
+
+    def completion(**kwargs):
+        requests.append(kwargs["messages"])
+        if len(requests) < 3:
+            return _tool_call_response("retrieve", {"query": "follow-up"})
+        return _tool_call_response("log_answer", {"answer": _ANSWER, "citations": ["doc_1"], "message": "Found it."})
+
+    def retrieve(query, _top_k):
+        return [{"id": "doc_1", "score": 1.0, "text": _ANSWER if query == "follow-up" else ""}]
+
+    agent = Agent(
+        config=AgentConfig(mode="answer", compact_repeat_hits=True),
+        llm=create_llm(create_llm_config("callable", model="test-model"), completion_fn=completion),
+        retrieve_tool=create_retrieve_tool("default", retrieve),
+    )
+    result = agent.run_sync("How much capacity?")
+    assert result.succeeded
+    assert json.loads(requests[1][-1]["content"]) == {"id": "doc_1", "score": 1.0, "text": _ANSWER}
+    assert json.loads(requests[2][-1]["content"]) == {"id": "doc_1", "score": 1.0, "seen": True}
+
+
 class TestAnswerModeRun:
     """End-to-end: an answer-mode agent ends via ``log_answer``."""
 

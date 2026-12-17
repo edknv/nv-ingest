@@ -84,6 +84,27 @@ The following options apply only with `--agentic`. For the full flag list, refer
 
 Embedding credentials use `NVIDIA_API_KEY` or `NGC_API_KEY` when you call a remote embedding endpoint. The CLI also reuses `--embed-invoke-url`, `--top-k`, `--lancedb-uri`, and `--table-name` from standard retrieval.
 
+## Compact repeat hits in Python { #compact-repeat-hits-in-python }
+
+Set `compact_repeat_hits=True` on `AgenticRetrievalConfig` to shorten repeated
+hits in the agent's conversation. The setting defaults to `False` and applies
+to both `select` and `answer` modes when enabled.
+
+After the agent receives evidence for a hit, later retrieval responses for the
+same ID use `seen: true` to refer to that evidence. Each hit keeps its ID, score,
+and position in the response. The option uses the existing retrieval call and
+model endpoint.
+
+Enable the option on your existing `AgenticRetrievalConfig` named `config`.
+
+```python
+from dataclasses import replace
+
+from nemo_retriever.query.agentic import AgenticRetriever
+
+retriever = AgenticRetriever(replace(config, compact_repeat_hits=True))
+```
+
 ## Self-hosted Helm Nemotron 3.5 Lightning { #self-hosted-helm-lightning }
 
 Use this path when the agent LLM is the Helm-deployed Nemotron 3.5 Lightning NIM rather than local in-process vLLM or an NVIDIA-hosted Build endpoint.

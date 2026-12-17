@@ -222,6 +222,8 @@ class AgenticRetrievalConfig:
     top_k: int = AGENTIC_TARGET_TOP_K
     # Wider pre-filter and pre-rerank candidate pool for each retrieval hop.
     candidate_k: Optional[int] = None
+    compact_repeat_hits: bool = False
+    """Use a boolean to reference earlier evidence when a retrieval hit repeats."""
 
     def __post_init__(self) -> None:
         invoke_url = _none_if_empty(self.invoke_url)
@@ -488,6 +490,7 @@ class AgenticRetriever:
             backend=self._cfg.llm_client,
             max_tokens=self._cfg.max_tokens,
             chat_completion_fn=chat_completion_fn,
+            compact_repeat_hits=self._cfg.compact_repeat_hits,
         )
         if mode == "answer" and (fixed_search or self._recovery_experiment is not None):
             from functools import partial

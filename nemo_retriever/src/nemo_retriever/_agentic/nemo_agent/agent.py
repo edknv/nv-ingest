@@ -44,6 +44,10 @@ from .tools.retrieve import retrieve_output_to_msg_content
 
 logger = logging.getLogger(__name__)
 
+COMPACT_REPEAT_HIT_INSTRUCTION = (
+    'A retrieval hit with "seen": true refers to evidence shown earlier in the conversation for the same ID.'
+)
+
 
 class AgentConfig(BaseAgentLoopConfig):
     """Configuration for the agent.
@@ -67,6 +71,7 @@ class AgentConfig(BaseAgentLoopConfig):
     end_tool_with_msg: bool = True
     user_msg_type: Literal["simple", "with_results"] = "with_results"
     ensure_new_docs: bool = True
+    compact_repeat_hits: bool = False
 
 
 class Agent(_BaseAgentLoop):
@@ -173,6 +178,8 @@ class Agent(_BaseAgentLoop):
             top_k=target_top_k,
             extended_relevance=config.extended_relevance,
         )
+        if config.compact_repeat_hits:
+            system_prompt = f"{system_prompt.rstrip()}\n\n{COMPACT_REPEAT_HIT_INSTRUCTION}"
         self._system_msg = {"role": "system", "content": [{"type": "text", "text": system_prompt}]}
         self._auto_user_msg = build_auto_continue_msg(end_tool.name, end_payload_phrase)
 
@@ -365,18 +372,26 @@ class Agent(_BaseAgentLoop):
             if num_new >= top_k:
                 break
 
-        # Repeats keep their slot but drop their content (the LLM saw it
-        # already); must run BEFORE the ids below join retrieved_docs.
+        # Keep each hit's rank and score. The compact form references only IDs
+        # with evidence in this append-only ReAct conversation.
+        compact = self.config.compact_repeat_hits
+        prior_hits = state.presented_evidence_ids if compact else state.retrieved_docs
         for rec in output:
-            if rec["id"] in state.retrieved_docs:
+            doc_id = rec["id"]
+            if doc_id in prior_hits:
                 rec.pop("image", None)
                 rec.pop("text", None)
-                rec["note"] = (
-                    "This document is retrieved before. See previous retrieval results "
-                    f"for the content of this document (id: {rec['id']})."
-                )
-        for rec in output:
-            state.retrieved_docs.add(rec["id"])
+                if compact:
+                    rec.pop("note", None)
+                    rec["seen"] = True
+                else:
+                    rec["note"] = (
+                        "This document is retrieved before. See previous retrieval results "
+                        f"for the content of this document (id: {doc_id})."
+                    )
+            elif compact and (str(rec.get("text") or "").strip() or rec.get("image") is not None):
+                state.presented_evidence_ids.add(doc_id)
+            state.retrieved_docs.add(doc_id)
 
         state.retrieval_log.append(
             {

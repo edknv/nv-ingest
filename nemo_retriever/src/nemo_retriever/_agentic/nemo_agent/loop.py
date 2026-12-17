@@ -160,6 +160,7 @@ class _RunState:
     message_history: List[Dict[str, Any]] = field(default_factory=list)
     steps: int = 0
     retrieved_docs: Set[str] = field(default_factory=set)
+    presented_evidence_ids: Set[str] = field(default_factory=set)
     retrieval_log: List[Dict[str, Any]] = field(default_factory=list)
     extra_data: Dict[str, Any] = field(default_factory=dict)
     extra_response_infos: List[Dict[str, Any]] = field(default_factory=list)

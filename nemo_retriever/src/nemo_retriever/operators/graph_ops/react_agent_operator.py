@@ -154,6 +154,8 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
     chat_completion_fn : callable, optional
         OpenAI-compatible completion callable (e.g. the local in-process vLLM
         adapter). When set, forwarded to the ``"callable"`` LLM backend.
+    compact_repeat_hits : bool, optional
+        Represent repeated evidence with a boolean in the agent's tool results.
 
     Notes
     -----
@@ -188,6 +190,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         temperature: Optional[float] = None,
         backend: str = "callable",
         chat_completion_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        compact_repeat_hits: bool = False,
     ) -> None:
         super().__init__()
         self._invoke_url = invoke_url or self._NVIDIA_BUILD_ENDPOINT
@@ -207,6 +210,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
         self._temperature = temperature
         self._reasoning_effort = reasoning_effort
         self._backend = backend
+        self._compact_repeat_hits = compact_repeat_hits
         # When set, an OpenAI-compatible completion callable (e.g. the in-process
         # local vLLM adapter). Forwarded to the "callable" LLM backend by _build_llm.
         self._chat_completion_fn = chat_completion_fn
@@ -283,6 +287,7 @@ class ReActAgentOperator(AbstractOperator, CPUOperator):
                     ensure_new_docs=True,
                     end_tool_with_msg=False,
                     max_steps=int(self._max_steps),
+                    compact_repeat_hits=self._compact_repeat_hits,
                     on_error="never_raise",
                 ),
                 llm=self._build_llm(),

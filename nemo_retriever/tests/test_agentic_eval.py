@@ -163,6 +163,63 @@ def test_agentic_retriever_returns_and_pops_query_usage():
     assert result.documents["query_id"].tolist() == ["customer-q"] * 10
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("mode", ["select", "answer"])
+def test_agentic_repeat_hit_preserves_identity_score_and_order(monkeypatch, tmp_path, compact, mode):
+    from nemo_retriever._agentic.nemo_agent.agent import COMPACT_REPEAT_HIT_INSTRUCTION
+    from nemo_retriever.query.agentic import AgenticRetrievalConfig, AgenticRetriever
+
+    class RepeatRetriever(FakeRetriever):
+        def query(self, query, *, top_k=None, candidate_k=None):
+            if query == "find doc":
+                return [{"pdf_page": "doc_1", "text": "original evidence", "_score": 0.5}]
+            assert query == "follow-up"
+            return [
+                {"pdf_page": "doc_1", "text": "original evidence", "_score": 0.9},
+                {"pdf_page": "doc_2", "text": "new evidence", "_score": 0.8},
+            ]
+
+    requests = []
+
+    def completion(*, messages, **_):
+        requests.append(messages)
+        if len(requests) == 1:
+            return _make_tool_call_response("retrieve", {"query": "follow-up", "top_k": 2})
+        assert len(requests) == 2
+        if mode == "answer":
+            return _make_tool_call_response("log_answer", {"answer": "Supported.", "citations": ["doc_1", "doc_2"]})
+        return _make_tool_call_response("final_results", {"doc_ids": ["doc_1", "doc_2"], "search_successful": "true"})
+
+    monkeypatch.setattr("nemo_retriever.query.agentic.Retriever", RepeatRetriever)
+    monkeypatch.setattr("nemo_retriever.query.agentic._build_agent_chat_completion_fn", lambda _: completion)
+    monkeypatch.chdir(tmp_path)
+    config = AgenticRetrievalConfig(llm_model="nemotron-8b", top_k=2, compact_repeat_hits=compact)
+    agent = AgenticRetriever(config, match_mode="pdf_page")
+    if mode == "answer":
+        result = agent.answer(["0"], ["find doc"])
+        assert result["citations"].tolist() == [["doc_1", "doc_2"]]
+        assert [hit["text"] for hit in result["citation_hits"].iloc[0]] == ["original evidence", "new evidence"]
+    else:
+        result = agent.retrieve(["0"], ["find doc"])
+        assert result["doc_id"].tolist() == ["doc_1", "doc_2"]
+        assert result["result_source"].tolist() == ["final_results", "final_results"]
+
+    assert len(requests) == 2
+    assert (COMPACT_REPEAT_HIT_INSTRUCTION in requests[0][0]["content"]) == compact
+    assert '"text": "original evidence"' in requests[1][1]["content"]
+    repeated, fresh = [json.loads(line) for line in requests[1][-1]["content"].splitlines()]
+    assert fresh == {"id": "doc_2", "text": "new evidence", "score": 0.8}
+    if compact:
+        assert repeated == {"id": "doc_1", "score": 0.9, "seen": True}
+    else:
+        assert repeated == {
+            "id": "doc_1",
+            "score": 0.9,
+            "note": "This document is retrieved before. See previous retrieval results "
+            "for the content of this document (id: doc_1).",
+        }
+
+
 @patch("nemo_retriever.query.agentic.Retriever", FakeRetriever)
 def test_agentic_retriever_answer_returns_hydrated_validated_citations():
     from nemo_retriever.query.agentic import AgenticRetrievalConfig, AgenticRetriever
